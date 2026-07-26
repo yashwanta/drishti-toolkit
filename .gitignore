@@ -1,0 +1,24 @@
+# Go build output
+/DrishtiToolkit/build/bin/
+/DrishtiToolkit/dist/
+*.exe
+*.test
+
+# Node / frontend build artifacts
+**/node_modules/
+DrishtiToolkit/frontend/dist/assets/
+DrishtiToolkit/frontend/wailsjs/
+*.local
+
+# Runtime data: audit transcripts, rollback ledger, generated reports.
+# Machine-specific and potentially sensitive — never commit.
+Data/
+**/Data/
+
+# OS / editor cruft
+Thumbs.db
+.DS_Store
+*.swp
+
+# Personal Claude Code settings, not shared across machines
+.claude/settings.local.json

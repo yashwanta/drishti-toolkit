@@ -1,0 +1,51 @@
+# Verification and CI container for the Drishti Toolkit.
+#
+# WHAT THIS CAN DO
+#   - Typecheck and bundle the React/TypeScript frontend
+#   - go vet / go build every package under internal/ (pure Go, no Wails)
+#   - Cross-compile a Windows CLI-only binary as a smoke test
+#
+# WHAT THIS CANNOT DO
+#   - Produce the shippable GUI executable.
+#
+# Wails v2 on Windows is pure Go, so `GOOS=windows go build` does work. But the
+# `wails build` command wants to run a target-platform binary to generate its
+# JS bindings, which it cannot do from Linux. The community works around this
+# with unsupported images and skipped binding steps.
+#
+# Build the artifact you actually ship on Windows, with build\build.ps1. Use
+# this container for the fast feedback loop: it catches type errors, vet
+# findings and compile breaks in seconds without needing Go or Node on your
+# workstation.
+#
+#   podman build -t drishti-verify -f build/Containerfile .
+#   podman run --rm -v .:/src:Z drishti-verify
+
+FROM docker.io/library/golang:1.22-bookworm
+
+# Node for the frontend half. NodeSource rather than Debian's package, which
+# ships a Node too old for Vite 5.
+RUN apt-get update \
+ && apt-get install -y --no-install-recommends ca-certificates curl gnupg \
+ && mkdir -p /etc/apt/keyrings \
+ && curl -fsSL https://deb.nodesource.com/gpgkey/nodesource-repo.gpg.key \
+      | gpg --dearmor -o /etc/apt/keyrings/nodesource.gpg \
+ && echo "deb [signed-by=/etc/apt/keyrings/nodesource.gpg] https://deb.nodesource.com/node_20.x nodistro main" \
+      > /etc/apt/sources.list.d/nodesource.list \
+ && apt-get update \
+ && apt-get install -y --no-install-recommends nodejs \
+ && rm -rf /var/lib/apt/lists/*
+
+WORKDIR /src
+
+# Module and npm caches survive between runs when the caller mounts them,
+# which turns a 90-second cold check into a 5-second warm one.
+ENV GOFLAGS=-buildvcs=false \
+    GOCACHE=/cache/go-build \
+    GOMODCACHE=/cache/go-mod \
+    npm_config_cache=/cache/npm
+
+COPY build/verify.sh /usr/local/bin/verify
+RUN chmod +x /usr/local/bin/verify
+
+ENTRYPOINT ["/usr/local/bin/verify"]
