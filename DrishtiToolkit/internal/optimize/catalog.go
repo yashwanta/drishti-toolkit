@@ -1,3 +1,10 @@
+// Drishti Windows Repair Toolkit
+// Copyright (c) Lexington PC Clinic. All rights reserved.
+// Owner:   Lexington PC Clinic - https://www.lexingtonpcclinic.com
+// Product: Drishti NOC - https://www.drishtinoc.com
+// Proprietary and confidential. Unauthorised copying, distribution or
+// rebranding is prohibited. This notice is part of the Software; do not remove.
+
 package optimize
 
 // -------------------------------------------------------------------------
@@ -91,7 +98,6 @@ func Apps() []AppEntry {
 		{ID: "rufus", Name: "Rufus", Category: "Utilities", Winget: "Rufus.Rufus", Choco: "rufus", FOSS: true, Description: "Bootable USB creator."},
 		{ID: "treesizefree", Name: "TreeSize Free", Category: "Utilities", Winget: "JAMSoftware.TreeSizeFree", Choco: "treesizefree", Description: "Disk space usage breakdown by folder."},
 		{ID: "wiztree", Name: "WizTree", Category: "Utilities", Winget: "AntibodySoftware.WizTree", Choco: "wiztree", Description: "Very fast disk space visualiser (reads the MFT directly)."},
-		{ID: "revouninstaller", Name: "Revo Uninstaller", Category: "Utilities", Winget: "RevoUninstaller.RevoUninstaller", Choco: "revo-uninstaller", Description: "Uninstaller that also sweeps leftover files and registry entries."},
 	}
 }
 
@@ -146,6 +152,13 @@ type Tweak struct {
 	// them again is the only "undo" that makes sense.
 	OneShot bool `json:"oneShot"`
 
+	// TimeoutSeconds bounds the Apply script. Zero means DefaultTweakTimeout.
+	// Most tweaks write a registry value and finish instantly, but anything
+	// that walks the filesystem (Disk Cleanup on a machine with a year of
+	// temp files) legitimately runs for minutes, and being killed halfway
+	// through a delete is both useless and untruthful about what it did.
+	TimeoutSeconds int `json:"-"`
+
 	Apply string `json:"-"`
 	Undo  string `json:"-"`
 	Check string `json:"-"`
@@ -196,11 +209,82 @@ Set-ItemProperty -Path 'HKLM:\SOFTWARE\Policies\Microsoft\Windows\DeliveryOptimi
 		},
 		{
 			ID: "disk_cleanup_run", Name: "Disk Cleanup - Run", Section: SectionEssential, OneShot: true,
-			Description: "Empties the Recycle Bin and clears user and Windows temp folders.",
-			Apply: `Clear-RecycleBin -Force -ErrorAction SilentlyContinue
-Remove-Item -Path "$env:TEMP\*" -Recurse -Force -ErrorAction SilentlyContinue
-Remove-Item -Path "$env:WINDIR\Temp\*" -Recurse -Force -ErrorAction SilentlyContinue
-Write-Output 'Disk cleanup finished.'`,
+			Description: "Empties the Recycle Bin and clears the user and Windows temp folders, and reports how much each one freed.",
+			// Ten minutes, not the default two. Deleting a year of temp files
+			// is I/O bound and a half-finished delete reported as "done" is
+			// worse than a slow one.
+			TimeoutSeconds: 600,
+			// This script measures before it deletes and again afterwards, so
+			// the technician is told what was actually removed rather than the
+			// word "done". Anything still present after the delete was locked
+			// by a running process and is reported as skipped instead of being
+			// silently swallowed by -ErrorAction SilentlyContinue.
+			Apply: `$ErrorActionPreference = 'SilentlyContinue'
+
+function Measure-Tree {
+    param([string]$Path)
+    $bytes = [int64]0
+    $count = 0
+    if (Test-Path -LiteralPath $Path) {
+        foreach ($f in (Get-ChildItem -LiteralPath $Path -Recurse -Force -File -ErrorAction SilentlyContinue)) {
+            $bytes += [int64]$f.Length
+            $count++
+        }
+    }
+    [pscustomobject]@{ Bytes = $bytes; Count = $count }
+}
+
+function Format-Size {
+    param([int64]$Bytes)
+    if ($Bytes -ge 1GB) { return ('{0:N2} GB' -f ($Bytes / 1GB)) }
+    if ($Bytes -ge 1MB) { return ('{0:N0} MB' -f ($Bytes / 1MB)) }
+    if ($Bytes -ge 1KB) { return ('{0:N0} KB' -f ($Bytes / 1KB)) }
+    return ('{0} bytes' -f $Bytes)
+}
+
+function Measure-RecycleBin {
+    $bytes = [int64]0
+    $count = 0
+    foreach ($disk in (Get-CimInstance Win32_LogicalDisk -Filter 'DriveType=3' -ErrorAction SilentlyContinue)) {
+        $m = Measure-Tree -Path (Join-Path $disk.DeviceID '$Recycle.Bin')
+        $bytes += $m.Bytes
+        $count += $m.Count
+    }
+    [pscustomobject]@{ Bytes = $bytes; Count = $count }
+}
+
+$userTemp = $env:TEMP
+$winTemp  = Join-Path $env:WINDIR 'Temp'
+
+$binBefore  = Measure-RecycleBin
+$userBefore = Measure-Tree -Path $userTemp
+$winBefore  = Measure-Tree -Path $winTemp
+
+Clear-RecycleBin -Force -ErrorAction SilentlyContinue
+Remove-Item -Path (Join-Path $userTemp '*') -Recurse -Force -ErrorAction SilentlyContinue
+Remove-Item -Path (Join-Path $winTemp  '*') -Recurse -Force -ErrorAction SilentlyContinue
+
+$binAfter  = Measure-RecycleBin
+$userAfter = Measure-Tree -Path $userTemp
+$winAfter  = Measure-Tree -Path $winTemp
+
+$binFreed  = [int64]($binBefore.Bytes  - $binAfter.Bytes)
+$userFreed = [int64]($userBefore.Bytes - $userAfter.Bytes)
+$winFreed  = [int64]($winBefore.Bytes  - $winAfter.Bytes)
+$total     = $binFreed + $userFreed + $winFreed
+
+$skipped = $userAfter.Count + $winAfter.Count
+
+$parts = New-Object System.Collections.ArrayList
+[void]$parts.Add(('Recycle Bin ' + (Format-Size $binFreed) + ' (' + ($binBefore.Count - $binAfter.Count) + ' items)'))
+[void]$parts.Add(('user temp ' + (Format-Size $userFreed) + ' (' + ($userBefore.Count - $userAfter.Count) + ' files)'))
+[void]$parts.Add(('Windows temp ' + (Format-Size $winFreed) + ' (' + ($winBefore.Count - $winAfter.Count) + ' files)'))
+
+$summary = 'Freed ' + (Format-Size $total) + ' - ' + ($parts -join ', ')
+if ($skipped -gt 0) {
+    $summary += ('; ' + $skipped + ' file(s) left in place because a running process holds them open')
+}
+Write-Output $summary`,
 		},
 		{
 			ID: "end_task_right_click_enable", Name: "End Task With Right Click - Enable", Section: SectionEssential,
@@ -685,10 +769,164 @@ Write-Output 'Network reset complete. Restart to finish resetting Winsock.'`},
 			Command: `Set-Service w32time -StartupType Automatic
 Start-Service w32time
 w32tm /resync`},
-		{ID: "system_corruption_scan", Name: "System Corruption Scan - Run",
-			Description: "Runs DISM /RestoreHealth against Windows Update, then SFC /scannow. Can take 15-30 minutes.",
-			Command: `Dism /Online /Cleanup-Image /RestoreHealth
-sfc /scannow`},
+		{ID: "system_corruption_scan", Name: "Smart Repair - DISM & SFC (auto) - Run", RequiresRestart: true,
+			Description: "Runs quietly inside the app with a live progress log. Checks the component store with DISM, repairs it only if actually damaged, then runs SFC. Reports what each step found. 5-30 min. (To watch it in a live console window instead, use the Repair Chain button in the header.)",
+			Command: `$ErrorActionPreference = 'Continue'
+
+# SFC writes its output as UTF-16. When that output is redirected - which is
+# exactly what happens when the toolkit captures it - a consumer expecting the
+# OEM code page renders it as "..W.i.n.d.o.w.s" with a null between every
+# character. Announcing the console encoding up front is what makes SFC's
+# result readable instead of garbage.
+$previousEncoding = [Console]::OutputEncoding
+try { [Console]::OutputEncoding = [System.Text.Encoding]::Unicode } catch { }
+
+$summary = New-Object System.Collections.ArrayList
+$restartNeeded = $false
+
+# Runs a long native tool (DISM/SFC) without blocking this script, so we can
+# print a heartbeat while it works. Without one, DISM and SFC emit nothing for
+# 10-20 minutes and the live log looks frozen. Output is captured to a temp
+# file and returned whole (these tools suppress their progress bar when their
+# output is redirected anyway).
+function Invoke-WatchedNative {
+    param([string]$File, [string[]]$Arguments, [string]$Label, [System.Text.Encoding]$Encoding)
+    if (-not $Encoding) { $Encoding = [System.Text.Encoding]::UTF8 }
+    $outFile = [System.IO.Path]::GetTempFileName()
+    $errFile = [System.IO.Path]::GetTempFileName()
+    try {
+        $proc = Start-Process -FilePath $File -ArgumentList $Arguments -NoNewWindow -PassThru -RedirectStandardOutput $outFile -RedirectStandardError $errFile
+        $start = Get-Date
+        $lastBeat = 0
+        while (-not $proc.HasExited) {
+            Start-Sleep -Seconds 3
+            $elapsed = [int]((Get-Date) - $start).TotalSeconds
+            if ($elapsed -ge $lastBeat + 10) {
+                $lastBeat = $elapsed
+                $mm = [int]($elapsed / 60)
+                $ss = $elapsed % 60
+                Write-Output ('  {0}: still working... {1}:{2:00} elapsed' -f $Label, $mm, $ss)
+            }
+        }
+        $proc.WaitForExit()
+        Start-Sleep -Milliseconds 200
+        $stdout = ''
+        $stderr = ''
+        try { $stdout = [System.IO.File]::ReadAllText($outFile, $Encoding) } catch { }
+        try { $stderr = [System.IO.File]::ReadAllText($errFile, $Encoding) } catch { }
+        $joined = $stdout
+        if ($stderr.Trim()) { $joined = $joined + [Environment]::NewLine + $stderr }
+        return [pscustomobject]@{ Code = $proc.ExitCode; Text = $joined }
+    }
+    finally {
+        Remove-Item $outFile, $errFile -Force -ErrorAction SilentlyContinue
+    }
+}
+
+try {
+    # -- Step 1: read the corruption flag -------------------------------------
+    # CheckHealth costs seconds because it only reports what a PREVIOUS scan
+    # recorded. It can say "no corruption" on a genuinely broken store that has
+    # never been scanned, so it informs the technician but never decides.
+    Write-Output '=== Step 1 of 3: DISM /CheckHealth (reads the stored flag, seconds) ==='
+    $r = Invoke-WatchedNative -File 'Dism.exe' -Arguments @('/Online','/Cleanup-Image','/CheckHealth') -Label 'CheckHealth'
+    Write-Output $r.Text
+    $checkText = $r.Text
+    if ($r.Code -eq 3010) { $restartNeeded = $true }
+
+    # -- Step 2: the authoritative scan ---------------------------------------
+    Write-Output ''
+    Write-Output '=== Step 2 of 3: DISM /ScanHealth (full scan of the component store, 5-10 minutes) ==='
+    $r = Invoke-WatchedNative -File 'Dism.exe' -Arguments @('/Online','/Cleanup-Image','/ScanHealth') -Label 'ScanHealth'
+    Write-Output $r.Text
+    $scanCode = $r.Code
+    $scanText = $r.Text
+    if ($scanCode -eq 3010) { $restartNeeded = $true }
+
+    $storeRepairable = ($scanText -match 'repairable')
+    $storeHealthy    = ($scanText -match 'No component store corruption detected')
+
+    if ($storeRepairable) {
+        # -- Step 2b: repair, but only because the scan found something --------
+        # RestoreHealth downloads replacement payload from Windows Update and is
+        # the slow part of the whole job. Running it on a store the scan just
+        # certified as healthy spends twenty minutes to achieve nothing, so it
+        # is gated on evidence rather than run unconditionally.
+        Write-Output ''
+        Write-Output '=== Component store IS damaged - running DISM /RestoreHealth (10-20 minutes) ==='
+        $r = Invoke-WatchedNative -File 'Dism.exe' -Arguments @('/Online','/Cleanup-Image','/RestoreHealth') -Label 'RestoreHealth'
+        Write-Output $r.Text
+        $restoreCode = $r.Code
+        $restoreText = $r.Text
+        if ($restoreCode -eq 3010) { $restartNeeded = $true }
+
+        if ($restoreCode -eq 0 -or $restoreCode -eq 3010) {
+            [void]$summary.Add('component store was damaged and DISM repaired it')
+        } elseif ($restoreText -match '0x800f081f') {
+            [void]$summary.Add('component store is damaged and DISM could NOT repair it: the replacement files were not found (0x800F081F). Windows Update is unreachable or blocked by policy - mount a matching Windows ISO and repeat with /Source:WIM:<drive>:\sources\install.wim:1 /LimitAccess')
+        } else {
+            [void]$summary.Add(('component store is damaged and DISM repair FAILED with 0x{0:X8}' -f $restoreCode))
+        }
+    } elseif ($storeHealthy) {
+        [void]$summary.Add('component store is healthy, so no DISM repair was needed')
+    } else {
+        [void]$summary.Add(('component store scan returned an unclear result (exit 0x{0:X8}) - read the DISM log' -f $scanCode))
+    }
+
+    # -- Step 3: SFC, always, and always last ---------------------------------
+    # SFC repairs protected system files by copying known-good copies OUT of the
+    # component store. Running it before DISM - the order most scripts on the
+    # internet use - asks it to repair from a source that may itself be broken,
+    # which is why those scripts so often end with "unable to fix some of them"
+    # and a second run.
+    Write-Output ''
+    Write-Output '=== Step 3 of 3: SFC /scannow (repairs system files from the store, 5-15 minutes) ==='
+    $r = Invoke-WatchedNative -File 'sfc.exe' -Arguments @('/scannow') -Label 'SFC' -Encoding ([System.Text.Encoding]::Unicode)
+    Write-Output $r.Text
+    $sfcText = $r.Text
+
+    if ($sfcText -match 'did not find any integrity violations') {
+        [void]$summary.Add('SFC found no damaged system files')
+    } elseif ($sfcText -match 'successfully repaired them') {
+        [void]$summary.Add('SFC found damaged system files and repaired all of them')
+        $restartNeeded = $true
+    } elseif ($sfcText -match 'unable to fix some of them') {
+        [void]$summary.Add('SFC found damaged system files it could NOT repair - the unrepairable file names are in CBS.log')
+    } elseif ($sfcText -match 'could not perform the requested operation') {
+        [void]$summary.Add('SFC could not run - this usually means a pending servicing operation; restart and run it again')
+    } elseif ($sfcText -match 'another servicing or repair operation') {
+        [void]$summary.Add('SFC refused to start because another servicing operation is in progress - wait for Windows Update to settle and retry')
+    } else {
+        [void]$summary.Add('SFC finished with an unrecognised result - read its output above')
+    }
+
+    # -- What to read next ----------------------------------------------------
+    Write-Output ''
+    Write-Output '=== Result ==='
+    foreach ($line in $summary) { Write-Output ('- ' + $line) }
+
+    if ($sfcText -match 'unable to fix some of them') {
+        $cbs    = Join-Path $env:WINDIR 'Logs\CBS\CBS.log'
+        $report = Join-Path $env:USERPROFILE 'Desktop\sfc-unrepairable.txt'
+        Write-Output ''
+        Write-Output 'Extracting the unrepairable file names from CBS.log...'
+        # findstr rather than Select-String: CBS.log routinely runs to hundreds
+        # of megabytes and this avoids pulling it all into memory.
+        & findstr.exe /C:'[SR]' $cbs > $report 2>$null
+        if (Test-Path -LiteralPath $report) {
+            Write-Output ('Servicing entries written to ' + $report)
+            Write-Output 'Search it for "cannot repair member file" to see exactly which files are damaged.'
+        }
+    }
+
+    if ($restartNeeded) {
+        Write-Output ''
+        Write-Output 'A RESTART is required to finish these repairs.'
+    }
+}
+finally {
+    try { [Console]::OutputEncoding = $previousEncoding } catch { }
+}`},
 		{ID: "windows_update_reset", Name: "Windows Update - Reset",
 			Description: "Stops the update services, renames SoftwareDistribution and catroot2, and restarts the services — the standard fix for a stuck Windows Update.",
 			Command: `Stop-Service wuauserv,bits,cryptsvc,msiserver -Force -ErrorAction SilentlyContinue
@@ -697,6 +935,83 @@ Rename-Item "$env:WINDIR\SoftwareDistribution" "SoftwareDistribution.$stamp.bak"
 Rename-Item "$env:WINDIR\System32\catroot2" "catroot2.$stamp.bak" -ErrorAction SilentlyContinue
 Start-Service wuauserv,bits,cryptsvc,msiserver -ErrorAction SilentlyContinue
 Write-Output 'Windows Update service state reset.'`},
+		{ID: "bitlocker_recovery_ids", Name: "BitLocker - Recovery Assistant",
+			Description: "Lists every BitLocker volume, prints the recovery key ID you look up in Active Directory, and tells you exactly what to do next for each protector type. Read-only - it never unlocks or changes anything.",
+			Command: `$ErrorActionPreference = 'Continue'
+$mbde = Join-Path $env:SystemRoot 'System32\manage-bde.exe'
+if (-not (Test-Path $mbde)) { $mbde = 'manage-bde.exe' }
+
+$elevated = ([Security.Principal.WindowsPrincipal] [Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)
+if (-not $elevated) {
+    Write-Output 'NOT ELEVATED. manage-bde needs administrator rights to read protectors.'
+    Write-Output 'Close the toolkit and reopen it as administrator, then run this again.'
+    return
+}
+
+Write-Output '=== BitLocker volumes on this machine ==='
+$status = & $mbde -status 2>&1 | Out-String
+Write-Output $status
+
+$vols = [regex]::Matches($status, '(?im)^\s*Volume\s+([A-Za-z]):') | ForEach-Object { $_.Groups[1].Value + ':' }
+if (-not $vols) {
+    Write-Output 'No BitLocker-capable volume was reported. Confirm the drive is connected and has a drive letter.'
+    return
+}
+
+foreach ($v in $vols) {
+    Write-Output ''
+    Write-Output ('================ ' + $v + ' ================')
+    $prot = & $mbde -protectors -get $v 2>&1 | Out-String
+    Write-Output $prot
+
+    $ids = [regex]::Matches($prot, 'ID:\s*\{([0-9A-Fa-f\-]+)\}')
+    $hasNumeric  = ($prot -match 'Numerical Password')
+    $hasTpm      = ($prot -match 'TPM')
+    $hasExternal = ($prot -match 'External Key')
+    $hasPass     = ($prot -match 'Password:' -or $prot -match 'Passphrase')
+    $locked      = ($status -match ($v + '[\s\S]*?Lock Status:\s*Locked') )
+
+    Write-Output '  ----- WHAT TO DO NEXT -----'
+
+    if ($ids.Count -gt 0) {
+        Write-Output '  Recovery key ID(s) - THIS is what you search Active Directory for:'
+        foreach ($m in $ids) { Write-Output ('      ' + $m.Groups[1].Value) }
+    }
+
+    if ($hasNumeric) {
+        Write-Output '  [GOOD] A recovery password exists for this volume.'
+        Write-Output '         1. Copy the key ID above.'
+        Write-Output '         2. On a WRITABLE domain controller (not an RODC), search AD for it:'
+        Write-Output '            Get-ADObject -LDAPFilter "(name=*<KEY-ID>*)" -Properties msFVE-RecoveryPassword'
+        Write-Output '            or use the toolkit tools\Find-BitLockerInAD.ps1 -KeyId <KEY-ID>'
+        Write-Output '         3. Unlock with the 48-digit password it returns:'
+        Write-Output ('            manage-bde -unlock ' + $v + ' -RecoveryPassword <48-digits>')
+    }
+    if ($hasTpm) {
+        Write-Output '  [INFO] TPM protector present - this volume auto-unlocked on its ORIGINAL machine.'
+        Write-Output '         If that original computer still exists and boots, the drive may auto-unlock'
+        Write-Output '         there, and  manage-bde -protectors -get  on it prints the password directly.'
+    }
+    if ($hasExternal) {
+        Write-Output '  [INFO] External Key (.BEK) protector - look for a .BEK file on a USB stick, the IT'
+        Write-Output '         share, or  %SystemRoot%\System32\Recovery  on the original host machine.'
+    }
+    if ($hasPass) {
+        Write-Output '  [INFO] A passphrase protector exists - ask around and check the IT password vault.'
+    }
+    if (-not $hasNumeric -and -not $hasTpm -and -not $hasExternal -and -not $hasPass) {
+        if ($prot -match 'Fully Decrypted|Protection Off' -or $status -match ($v + '[\s\S]*?Percentage Encrypted:\s*0')) {
+            Write-Output '  This volume is not encrypted - nothing to recover here.'
+        } else {
+            Write-Output '  No standard protector was recognised. Paste this whole output for a read.'
+        }
+    }
+}
+
+Write-Output ''
+Write-Output '=== Reminder ==='
+Write-Output 'A read-only domain controller (RODC) does NOT store BitLocker passwords - they show blank'
+Write-Output 'there. Always search a WRITABLE DC, or restore a writable DC backup into an isolated VM.`},
 		{ID: "winget_reinstall", Name: "WinGet - Reinstall",
 			Description: "Re-registers the already-installed App Installer package. If it isn't installed, opens its Microsoft Store listing so you can install it from there — this toolkit does not fetch it directly.",
 			Command: `try {

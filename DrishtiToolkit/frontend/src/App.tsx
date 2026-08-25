@@ -1,3 +1,12 @@
+/*
+ * Drishti Windows Repair Toolkit
+ * Copyright (c) Lexington PC Clinic. All rights reserved.
+ * Owner:   Lexington PC Clinic - https://www.lexingtonpcclinic.com
+ * Product: Drishti NOC - https://www.drishtinoc.com
+ * Proprietary and confidential. Unauthorised copying, distribution or
+ * rebranding is prohibited. This notice is part of the Software; do not remove.
+ */
+
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   applyFix,
@@ -10,7 +19,12 @@ import {
   getReport,
   installApps,
   installFeatures,
+  getAbout,
   installedApps as fetchInstalledApps,
+  isRebootPending,
+  restartWindows,
+  abortRestart,
+  runRepairChain,
   listApps,
   listFeatures,
   listFixes,
@@ -31,8 +45,13 @@ import {
   uninstallApps,
   undoTweaks,
   upgradeAllApps,
+  upgradeApps,
 } from "./bridge";
+import markUrl from "./assets/drishti-mark.png";
 import { AppsTab } from "./components/AppsTab";
+import { UninstallTab } from "./components/UninstallTab";
+import { DiskRepairTab } from "./components/DiskRepairTab";
+import { AccountsTab } from "./components/AccountsTab";
 import { BrowserMemoryTab } from "./components/BrowserMemoryTab";
 import { ConfigTab } from "./components/ConfigTab";
 import { ConfirmFix } from "./components/ConfirmFix";
@@ -59,12 +78,20 @@ import {
   type TweakResult,
 } from "./types";
 
-type Tab = "findings" | "log" | "modules" | "apps" | "tweaks" | "config" | "browsermem";
+type Tab = "findings" | "log" | "modules" | "apps" | "uninstall" | "diskrepair" | "accounts" | "tweaks" | "config" | "browsermem";
 
 const SEVERITIES: Severity[] = ["critical", "warning", "info", "ok"];
 
 export default function App() {
   const [env, setEnv] = useState<Environment | null>(null);
+  const [about, setAbout] = useState<{
+    tagline: string;
+    owner: string;
+    ownerSite: string;
+    productSite: string;
+    copyright: string;
+    version: string;
+  } | null>(null);
   const [modules, setModules] = useState<Module[]>([]);
   const [selected, setSelected] = useState<Set<string>>(new Set());
   const [events, setEvents] = useState<ScanEvent[]>([]);
@@ -90,6 +117,9 @@ export default function App() {
     action: Action;
   } | null>(null);
   const [applying, setApplying] = useState(false);
+  const [restartNeeded, setRestartNeeded] = useState(false);
+  const [restarting, setRestarting] = useState(false);
+  const [repairChkdsk, setRepairChkdsk] = useState(false);
 
   // ---- Optimize: apps, tweaks, features, fixes, legacy panels ----
   const [device, setDevice] = useState<DeviceProfile>({ kind: "unknown", hasBattery: false, chassisType: 0 });
@@ -126,6 +156,8 @@ export default function App() {
         setEnv(environment);
         setModules(available);
         setSelected(new Set(preset));
+        getAbout().then(setAbout).catch(() => {});
+        isRebootPending().then((p) => { if (p) setRestartNeeded(true); }).catch(() => {});
       } catch (e) {
         setError(String(e));
       }
@@ -174,7 +206,12 @@ export default function App() {
       setOptimizeBusy(false);
       if (c.errors?.length) setError(c.errors.join("; "));
       else if (c.error) setError(c.error);
-      if (c.kind === "install-apps" || c.kind === "uninstall-apps" || c.kind === "upgrade-all") {
+      if (
+        c.kind === "install-apps" ||
+        c.kind === "uninstall-apps" ||
+        c.kind === "upgrade-apps" ||
+        c.kind === "upgrade-all"
+      ) {
         refreshInstalledApps(manager);
       }
     });
@@ -191,10 +228,37 @@ export default function App() {
     setOptimizeBusy(true);
   };
 
+  // The button is labelled "Install / Upgrade", so route each selection to the
+  // verb that actually does something to it.
+  //
+  // Sending everything to `install` was the bug behind "Chrome update isn't
+  // moving": WinGet answers `install` on an already-installed package with
+  // "package already installed" and exits without doing any work, so an
+  // out-of-date Chrome sat there looking ignored. Installed apps need
+  // `upgrade`; only genuinely absent ones need `install`.
   const handleInstallApps = useCallback(
     (ids: string[]) => {
+      const toUpgrade = ids.filter((id) => installedAppMap[id]);
+      const toInstall = ids.filter((id) => !installedAppMap[id]);
+
       startOptimizeJob();
-      installApps(ids, manager).catch((e) => {
+
+      const work: Promise<void>[] = [];
+      if (toInstall.length > 0) work.push(installApps(toInstall, manager));
+      if (toUpgrade.length > 0) work.push(upgradeApps(toUpgrade, manager));
+
+      Promise.all(work).catch((e) => {
+        setError(String(e));
+        setOptimizeBusy(false);
+      });
+    },
+    [manager, installedAppMap],
+  );
+
+  const handleUpgradeApps = useCallback(
+    (ids: string[]) => {
+      startOptimizeJob();
+      upgradeApps(ids, manager).catch((e) => {
         setError(String(e));
         setOptimizeBusy(false);
       });
@@ -374,6 +438,23 @@ export default function App() {
     [modules],
   );
 
+  const doRestart = useCallback(() => {
+    if (!window.confirm("Restart Windows now to finish the repairs?\n\nSave any open work first. You have a few seconds to cancel.")) return;
+    setRestarting(true);
+    restartWindows().catch((e) => { setError(String(e)); setRestarting(false); });
+  }, []);
+  const cancelRestart = useCallback(() => {
+    abortRestart().finally(() => setRestarting(false));
+  }, []);
+
+  const doRepairChain = useCallback(() => {
+    const msg = repairChkdsk
+      ? "Open a console and run:\n\n  SFC /scannow\n  DISM CheckHealth / ScanHealth / RestoreHealth\n  CHKDSK /R (scheduled at next restart)\n\nThis can take 10-20 minutes. Continue?"
+      : "Open a console and run:\n\n  SFC /scannow\n  DISM CheckHealth / ScanHealth / RestoreHealth\n\nThis can take 10-20 minutes. Continue?";
+    if (!window.confirm(msg)) return;
+    runRepairChain(repairChkdsk).catch((e) => setError(String(e)));
+  }, [repairChkdsk]);
+
   const confirmFix = useCallback(async () => {
     if (!pendingFix) return;
     setApplying(true);
@@ -388,6 +469,7 @@ export default function App() {
           result.message +
             (result.requiresRestart ? " A restart is required." : ""),
         );
+        if (result.requiresRestart) setRestartNeeded(true);
       } else {
         setError(`Not applied: ${result.message}`);
       }
@@ -437,8 +519,16 @@ export default function App() {
     <div className="app">
       <header className="topbar">
         <div className="brand">
-          {env?.toolkit.name ?? "Drishti Toolkit"}
-          <span>{env?.toolkit.version ?? ""}</span>
+          <img className="brand-mark" src={markUrl} alt="" aria-hidden="true" />
+          <span className="brand-text">
+            <span className="brand-name">
+              {env?.toolkit.name ?? "Drishti Toolkit"}
+              <span className="brand-version">{env?.toolkit.version ?? ""}</span>
+            </span>
+            <span className="brand-tagline">
+              {about?.tagline ?? "See what's wrong. Fix what matters."}
+            </span>
+          </span>
         </div>
 
         {env && (
@@ -476,6 +566,40 @@ export default function App() {
           </button>
         )}
 
+        <div className="repair-chain">
+          <button
+            className="btn primary repair-btn"
+            onClick={doRepairChain}
+            disabled={running}
+            title="Live console: watch SFC + DISM (+ optional CHKDSK) run, in order. The in-app Smart Repair fix does the same quietly."
+          >
+            🔧 Repair Chain
+          </button>
+          <label className="repair-chk" title="Also schedule CHKDSK /R (full disk scan) at next restart">
+            <input
+              type="checkbox"
+              checked={repairChkdsk}
+              onChange={(e) => setRepairChkdsk(e.target.checked)}
+            />
+            +CHKDSK
+          </label>
+        </div>
+
+        {restarting ? (
+          <button className="btn danger-solid" onClick={cancelRestart}>
+            Cancel restart
+          </button>
+        ) : (
+          <button
+            className={`btn restart-btn${restartNeeded ? " lit" : ""}`}
+            onClick={doRestart}
+            disabled={!restartNeeded}
+            title={restartNeeded ? "A restart is needed to finish repairs" : "No restart needed"}
+          >
+            ⟳ Restart
+          </button>
+        )}
+
         <button className="btn" onClick={() => save("html")} disabled={!report}>
           Save HTML
         </button>
@@ -485,8 +609,7 @@ export default function App() {
       </header>
 
       <div className="body">
-        {tab !== "apps" && tab !== "tweaks" && tab !== "config" && tab !== "browsermem" && (
-          <aside className="sidebar">
+        <aside className="sidebar">
             <ModuleList
               modules={modules}
               selected={selected}
@@ -505,7 +628,6 @@ export default function App() {
               onClear={() => setSelected(new Set())}
             />
           </aside>
-        )}
 
         <main className="main">
           {error && <div className="banner err">{error}</div>}
@@ -565,9 +687,39 @@ export default function App() {
             >
               Browser Memory
             </button>
+            <button
+              className={`tab${tab === "uninstall" ? " on" : ""}`}
+              onClick={() => setTab("uninstall")}
+            >
+              Uninstall
+            </button>
+            <button
+              className={`tab${tab === "diskrepair" ? " on" : ""}`}
+              onClick={() => setTab("diskrepair")}
+            >
+              Disk Repair
+            </button>
+            <button
+              className={`tab${tab === "accounts" ? " on" : ""}`}
+              onClick={() => setTab("accounts")}
+            >
+              Password Reset
+            </button>
           </div>
 
           {tab === "browsermem" && <BrowserMemoryTab />}
+
+          {tab === "uninstall" && (
+            <UninstallTab
+              elevated={elevated}
+              busy={optimizeBusy}
+              events={optimizeEvents}
+              onBusy={startOptimizeJob}
+            />
+          )}
+
+          {tab === "diskrepair" && <DiskRepairTab elevated={elevated} />}
+          {tab === "accounts" && <AccountsTab elevated={elevated} />}
 
           {tab === "apps" && (
             <AppsTab
@@ -581,6 +733,7 @@ export default function App() {
               elevated={elevated}
               onInstall={handleInstallApps}
               onUninstall={handleUninstallApps}
+              onUpgrade={handleUpgradeApps}
               onUpgradeAll={handleUpgradeAll}
               events={optimizeEvents}
             />
@@ -739,6 +892,23 @@ export default function App() {
           onCancel={() => setPendingFix(null)}
         />
       )}
+
+      {/* Ownership footer. Renders from the compiled-in About payload, not a
+          hard-coded string, so it stays tied to the binary's embedded notice. */}
+      <footer className="ownerbar">
+        <span>
+          {about?.copyright ?? "© Lexington PC Clinic. All rights reserved."}
+        </span>
+        <span className="spacer" />
+        <a href={about?.ownerSite ?? "https://www.lexingtonpcclinic.com"} target="_blank" rel="noreferrer">
+          Lexington PC Clinic
+        </a>
+        <span className="ownerbar-dot">·</span>
+        <a href={about?.productSite ?? "https://www.drishtinoc.com"} target="_blank" rel="noreferrer">
+          drishtinoc.com
+        </a>
+        {about?.version && <span className="ownerbar-ver">v{about.version}</span>}
+      </footer>
     </div>
   );
 }

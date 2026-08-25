@@ -1,55 +1,79 @@
-/* Drishti Toolkit — one stylesheet, no framework.
+﻿/*
+ * Drishti Windows Repair Toolkit
+ * Copyright (c) Lexington PC Clinic. All rights reserved.
+ * Owner:   Lexington PC Clinic - https://www.lexingtonpcclinic.com
+ * Product: Drishti NOC - https://www.drishtinoc.com
+ * Proprietary and confidential. Unauthorised copying, distribution or
+ * rebranding is prohibited. This notice is part of the Software; do not remove.
+ */
+
+/* Drishti Toolkit - one stylesheet, no framework.
    A technician's tool should look calm and read fast at 1366x768 under
-   fluorescent light. Dark mode follows the OS. */
+   fluorescent light.
+
+   The palette is sampled from the Drishti logo rather than invented: --bg is
+   the exact backdrop the mark was rendered on (#111214), so the icon in the
+   title bar and the header mark sit on the same value as the app behind them
+   with no seam. --accent and --gold come from the iris and the letterform.
+
+   Dark is unconditional. This tool is used beside Event Viewer and a console
+   at 2am; following the OS meant a technician who had light mode set got a
+   white sheet in the face on a dark desk, and the logo's own backdrop is dark
+   regardless of what Windows is set to. */
 
 :root {
-  --bg: #f5f6f8;
-  --panel: #ffffff;
-  --panel-2: #fafbfc;
-  --ink: #16191d;
-  --muted: #626974;
-  --faint: #8b929c;
-  --line: #e0e4e9;
-  --line-strong: #c8cdd4;
-  --accent: #185fa5;
-  --accent-bg: #e7f1fb;
+  /* Tell the engine our surfaces are dark so native scrollbars, focus rings
+     and any form controls render to match instead of staying light. */
+  color-scheme: dark;
 
-  --critical: #a32d2d;
-  --critical-bg: #fceaea;
-  --warning: #854f0b;
-  --warning-bg: #fbf0dc;
-  --info: #185fa5;
-  --info-bg: #e7f1fb;
-  --ok: #3b6d11;
-  --ok-bg: #ecf4e0;
+  /* Surfaces, deepest first. */
+  --bg: #111214;
+  --panel: #17191d;
+  --panel-2: #1d2025;
+  --line: #262a30;
+  --line-strong: #363b43;
+
+  /* Text. */
+  --ink: #e6e9ed;
+  --muted: #98a0aa;
+  --faint: #6d757f;
+
+  /* From the logo's iris. */
+  --accent: #6cc0d8;
+  --accent-bg: #10262e;
+  /* Filled controls need dark text: --accent is a light cyan and white on it
+     fails contrast badly. */
+  --on-accent: #07141a;
+
+  /* From the logo's letterform - used sparingly, for emphasis that is not a
+     severity. */
+  --gold: #c8ab77;
+
+  --critical: #f09590;
+  --critical-bg: #2f1616;
+  --on-critical: #2a0d0c;
+  --warning: #eec27c;
+  --warning-bg: #322508;
+  --info: #8ac6dd;
+  --info-bg: #11252d;
+  --ok: #a6cf74;
+  --ok-bg: #1a2b10;
 
   --radius: 8px;
   --mono: ui-monospace, "Cascadia Mono", Consolas, monospace;
 }
 
-@media (prefers-color-scheme: dark) {
-  :root {
-    --bg: #13161a;
-    --panel: #1c2025;
-    --panel-2: #22272d;
-    --ink: #e7eaee;
-    --muted: #9aa2ad;
-    --faint: #6f7783;
-    --line: #2c323a;
-    --line-strong: #3d444e;
-    --accent: #6aa9e9;
-    --accent-bg: #16293d;
-
-    --critical: #f09595;
-    --critical-bg: #3a1717;
-    --warning: #f0c37a;
-    --warning-bg: #3a2a0c;
-    --info: #8fbdec;
-    --info-bg: #12283f;
-    --ok: #a8d072;
-    --ok-bg: #1d3110;
-  }
+/* WebView2 keeps light scrollbars unless told otherwise; a pale scrollbar
+   against #111214 is the one thing that gives away a retrofitted theme. */
+::-webkit-scrollbar { width: 11px; height: 11px; }
+::-webkit-scrollbar-track { background: var(--bg); }
+::-webkit-scrollbar-thumb {
+  background: #2f353d;
+  border: 2px solid var(--bg);
+  border-radius: 6px;
 }
+::-webkit-scrollbar-thumb:hover { background: #3d444e; }
+::-webkit-scrollbar-corner { background: var(--bg); }
 
 * { box-sizing: border-box; }
 
@@ -82,8 +106,13 @@ code, .mono { font-family: var(--mono); font-size: 12.5px; }
   border-bottom: 1px solid var(--line);
   flex-shrink: 0;
 }
-.brand { font-size: 15px; font-weight: 500; }
-.brand span { color: var(--faint); font-weight: 400; margin-left: 7px; font-size: 12px; }
+.brand { display: flex; align-items: center; gap: 10px; font-weight: 500; }
+/* Fixed box so the header height never depends on how the image decodes. */
+.brand-mark { width: 30px; height: 30px; display: block; flex-shrink: 0; }
+.brand-text { display: flex; flex-direction: column; line-height: 1.15; }
+.brand-name { font-size: 15px; letter-spacing: 0.2px; }
+.brand-version { color: var(--faint); font-weight: 400; font-size: 11.5px; margin-left: 7px; }
+.brand-tagline { font-size: 11px; font-weight: 500; color: var(--gold); letter-spacing: 0.2px; font-style: italic; }
 .host { color: var(--muted); font-size: 12.5px; }
 .host b { color: var(--ink); font-weight: 500; }
 .spacer { flex: 1; }
@@ -114,7 +143,7 @@ code, .mono { font-family: var(--mono); font-size: 12.5px; }
 }
 .btn:hover:not(:disabled) { background: var(--panel-2); border-color: var(--faint); }
 .btn:disabled { opacity: .45; cursor: not-allowed; }
-.btn.primary { background: var(--accent); border-color: var(--accent); color: #fff; }
+.btn.primary { background: var(--accent); border-color: var(--accent); color: var(--on-accent); font-weight: 500; }
 .btn.primary:hover:not(:disabled) { filter: brightness(1.08); }
 .btn.danger { color: var(--critical); border-color: var(--critical); background: transparent; }
 
@@ -179,7 +208,7 @@ code, .mono { font-family: var(--mono); font-size: 12.5px; }
   border: 1px solid var(--line-strong); background: var(--panel);
   color: var(--muted); padding: 4px 11px; border-radius: 20px; font-size: 12px;
 }
-.chip.on { background: var(--accent); border-color: var(--accent); color: #fff; }
+.chip.on { background: var(--accent); border-color: var(--accent); color: var(--on-accent); }
 
 .finding {
   background: var(--panel); border: 1px solid var(--line);
@@ -221,9 +250,16 @@ a { color: var(--accent); }
   padding: 12px 14px; max-height: 340px; overflow-y: auto;
   font-family: var(--mono); font-size: 12px; line-height: 1.65; user-select: text;
 }
-.log-line { display: flex; gap: 9px; }
-.log-mod { color: var(--faint); flex-shrink: 0; width: 108px; }
-.log-msg { min-width: 0; word-break: break-word; }
+.log-line { display: flex; gap: 9px; align-items: baseline; }
+/* The job id is a fixed, clipped column. Without overflow control a long id
+   like "bitlocker_recovery_ids" runs straight over the message beside it. */
+.log-mod {
+  color: var(--faint);
+  flex: 0 0 120px; width: 120px;
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+  font-size: 11px; opacity: 0.75;
+}
+.log-msg { min-width: 0; flex: 1; word-break: break-word; white-space: pre-wrap; }
 .log-line.error .log-msg { color: var(--critical); }
 .log-line.finished .log-msg { color: var(--ok); }
 
@@ -248,14 +284,14 @@ a { color: var(--accent); }
 /* ---------- fix action + confirmation ---------- */
 
 .btn.fix { border-color: var(--accent); color: var(--accent); padding: 4px 11px; font-size: 12.5px; }
-.btn.danger-solid { background: var(--critical); border-color: var(--critical); color: #fff; }
+.btn.danger-solid { background: var(--critical); border-color: var(--critical); color: var(--on-critical); font-weight: 500; }
 
 .pill.risk-low    { background: var(--ok-bg);       color: var(--ok); }
 .pill.risk-medium { background: var(--warning-bg);  color: var(--warning); }
 .pill.risk-high   { background: var(--critical-bg); color: var(--critical); }
 
 .modal-scrim {
-  position: absolute; inset: 0; background: rgba(0,0,0,.5);
+  position: absolute; inset: 0; background: rgba(0,0,0,.66);
   display: flex; align-items: center; justify-content: center; z-index: 50; padding: 24px;
 }
 .modal {
@@ -383,3 +419,144 @@ a { color: var(--accent); }
 .rec-list { margin: 4px 0 0; padding-left: 20px; font-size: 13px; line-height: 1.7; }
 .rec-list li { margin-bottom: 6px; }
 .rec-list code { background: var(--panel-2); padding: 1px 5px; border-radius: 4px; }
+
+/* ---------- ownership footer ---------- */
+.ownerbar {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-shrink: 0;
+  padding: 5px 14px;
+  background: var(--panel);
+  border-top: 1px solid var(--line);
+  font-size: 11.5px;
+  color: var(--faint);
+}
+.ownerbar .spacer { flex: 1; }
+.ownerbar a { color: var(--accent); text-decoration: none; }
+.ownerbar a:hover { text-decoration: underline; }
+.ownerbar-dot { opacity: 0.5; }
+.ownerbar-ver { color: var(--faint); margin-left: 4px; opacity: 0.7; }
+
+/* ---------- uninstall tab ---------- */
+.uninstall-layout { display: flex; flex-direction: column; gap: 10px; }
+.uninstall-bar { display: flex; align-items: center; gap: 10px; }
+.uninstall-search {
+  flex: 1; padding: 7px 11px; border-radius: 8px;
+  border: 1px solid var(--line-strong); background: var(--panel-2);
+  color: var(--ink); font: inherit;
+}
+.uninstall-count { color: var(--faint); font-size: 12px; white-space: nowrap; }
+.uninstall-note {
+  font-size: 12px; color: var(--muted); background: var(--panel-2);
+  border: 1px solid var(--line); border-radius: 8px; padding: 8px 11px;
+}
+.uninstall-note code { font-size: 11.5px; color: var(--gold); }
+.uninstall-list {
+  display: flex; flex-direction: column; gap: 4px;
+  max-height: 46vh; overflow-y: auto; padding-right: 4px;
+}
+.uninstall-item {
+  display: flex; align-items: center; gap: 12px;
+  padding: 8px 11px; border: 1px solid var(--line); border-radius: 8px;
+  background: var(--panel);
+}
+.uninstall-item.on { border-color: var(--accent); }
+.uninstall-info { flex: 1; min-width: 0; }
+.uninstall-name {
+  font-weight: 500; font-size: 13.5px;
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+}
+.uninstall-meta { color: var(--faint); font-size: 11.5px; margin-top: 1px; }
+.uninstall-actions { display: flex; gap: 6px; flex-shrink: 0; }
+.uninstall-empty { color: var(--faint); padding: 20px; text-align: center; }
+
+.uninstall-selectall { display: flex; align-items: center; gap: 7px; font-size: 12px; color: var(--muted); }
+.uninstall-item { cursor: pointer; }
+.uninstall-item input[type=checkbox] { flex-shrink: 0; }
+.uninstall-actionbar {
+  display: flex; align-items: center; gap: 8px;
+  padding: 9px 0 2px; border-top: 1px solid var(--line);
+}
+.uninstall-actionbar .spacer { flex: 1; }
+.uninstall-selcount { color: var(--muted); font-size: 12.5px; }
+
+/* --- Long-action progress (DISM/SFC/chkdsk run for minutes with no live %) --- */
+.modal-progress {
+  display: flex; align-items: flex-start; gap: 12px;
+  background: var(--accent-bg); border: 1px solid var(--line-strong);
+  border-radius: 8px; padding: 12px 14px; margin: 6px 0 4px;
+}
+.modal-progress-title { font-size: 13.5px; font-weight: 600; color: var(--ink); }
+.modal-progress-sub { font-size: 12px; color: var(--muted); margin-top: 4px; line-height: 1.5; }
+.modal-elapsed { font-family: var(--mono); color: var(--accent); font-weight: 700; }
+.spinner {
+  flex: none; width: 20px; height: 20px; margin-top: 1px;
+  border: 2.5px solid var(--line-strong); border-top-color: var(--accent);
+  border-radius: 50%; animation: drishti-spin 0.8s linear infinite;
+}
+@keyframes drishti-spin { to { transform: rotate(360deg); } }
+
+/* --- Restart button: dim until a repair reports a restart is required, then lit --- */
+.restart-btn {
+  border-color: var(--line); color: var(--faint);
+  opacity: 0.55; cursor: default;
+}
+.restart-btn.lit {
+  opacity: 1; cursor: pointer;
+  border-color: var(--gold); color: var(--gold);
+  background: rgba(200, 171, 119, 0.08);
+  animation: drishti-restart-pulse 1.8s ease-in-out infinite;
+}
+.restart-btn.lit:hover { background: rgba(200, 171, 119, 0.16); }
+@keyframes drishti-restart-pulse {
+  0%, 100% { box-shadow: 0 0 0 0 rgba(200, 171, 119, 0.0); }
+  50%      { box-shadow: 0 0 0 3px rgba(200, 171, 119, 0.22); }
+}
+.restart-btn.cancel { border-color: var(--critical); color: var(--critical); opacity: 1; cursor: pointer; }
+
+/* --- Repair Chain launcher (opens a visible elevated console) --- */
+.repair-chain { display: inline-flex; align-items: center; gap: 8px; }
+.repair-btn { border-color: var(--gold); }
+.repair-btn:hover:not(:disabled) { background: rgba(200, 171, 119, 0.16); }
+.repair-chk {
+  display: inline-flex; align-items: center; gap: 4px;
+  font-size: 11.5px; color: var(--muted); white-space: nowrap; cursor: pointer;
+}
+.repair-chk input { margin: 0; }
+
+/* --- Targeted Disk Repair tab --- */
+.disk-layout { display: flex; flex-direction: column; gap: 12px; }
+.disk-title { font-size: 14px; font-weight: 600; color: var(--ink); }
+.disk-note {
+  background: var(--panel-2); border: 1px solid var(--line);
+  border-radius: 8px; padding: 10px 12px; font-size: 12.5px; color: var(--muted); line-height: 1.55;
+}
+.disk-list { display: flex; flex-direction: column; gap: 6px; }
+.disk-item, .disk-mode {
+  display: flex; align-items: flex-start; gap: 10px;
+  background: var(--panel-2); border: 1px solid var(--line);
+  border-radius: 8px; padding: 10px 12px; cursor: pointer;
+}
+.disk-item:hover, .disk-mode:hover { border-color: var(--line-strong); }
+.disk-item.on, .disk-mode.on { border-color: var(--accent); background: var(--accent-bg); }
+.disk-item input, .disk-mode input { margin-top: 3px; flex: none; }
+.disk-info { min-width: 0; }
+.disk-name { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; font-size: 13.5px; }
+.disk-letter { font-family: var(--mono); font-weight: 700; color: var(--accent); }
+.disk-label { color: var(--ink); }
+.disk-meta { font-size: 12px; color: var(--muted); margin-top: 3px; }
+.disk-modes { display: flex; flex-direction: column; gap: 6px; margin-top: 4px; }
+.disk-mode-label { font-size: 13px; font-weight: 600; color: var(--ink); }
+.disk-mode-blurb { font-size: 12px; color: var(--muted); margin-top: 2px; line-height: 1.5; }
+.pill.risk-low { background: var(--ok-bg); color: var(--ok); }
+.pill.risk-medium { background: var(--warning-bg); color: var(--warning); }
+
+/* --- Account password reset --- */
+.acct-pw { display: flex; flex-direction: column; gap: 4px; font-size: 12.5px; color: var(--muted); margin-top: 4px; }
+.acct-pw input {
+  padding: 8px 10px; border: 1px solid var(--line-strong); border-radius: 6px;
+  background: var(--panel-2); color: var(--ink); font-family: var(--mono); font-size: 13px; max-width: 340px;
+}
+.acct-pw-hint { font-size: 11px; color: var(--faint); }
+.acct-auth { display: flex; align-items: center; gap: 8px; font-size: 12.5px; color: var(--ink); margin-top: 6px; }

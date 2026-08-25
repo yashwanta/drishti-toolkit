@@ -1,3 +1,12 @@
+﻿/*
+ * Drishti Windows Repair Toolkit
+ * Copyright (c) Lexington PC Clinic. All rights reserved.
+ * Owner:   Lexington PC Clinic - https://www.lexingtonpcclinic.com
+ * Product: Drishti NOC - https://www.drishtinoc.com
+ * Proprietary and confidential. Unauthorised copying, distribution or
+ * rebranding is prohibited. This notice is part of the Software; do not remove.
+ */
+
 import { useState } from "react";
 import type { Feature, Fix, LegacyPanel, OptimizeJob } from "../types";
 

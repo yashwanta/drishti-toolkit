@@ -1,11 +1,22 @@
+// Drishti Windows Repair Toolkit
+// Copyright (c) Lexington PC Clinic. All rights reserved.
+// Owner:   Lexington PC Clinic - https://www.lexingtonpcclinic.com
+// Product: Drishti NOC - https://www.drishtinoc.com
+// Proprietary and confidential. Unauthorised copying, distribution or
+// rebranding is prohibited. This notice is part of the Software; do not remove.
+
 package optimize
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"io"
 	"os/exec"
 	"strings"
 	"time"
+
+	"drishti/toolkit/internal/procattr"
 )
 
 // PackageManager is the backend used to install/uninstall/upgrade apps.
@@ -35,6 +46,33 @@ func idFor(a AppEntry, m PackageManager) string {
 	return a.Winget
 }
 
+// wingetExitMeaning translates the exit codes WinGet uses to say "there was
+// nothing to do" into plain language, and reports whether the code should be
+// treated as success.
+//
+// WinGet exits non-zero for outcomes that are not failures. "This package is
+// already at the latest version" comes back as 0x8A15002B, and reporting that
+// to the technician as a red error next to Chrome is actively misleading -
+// they will go looking for a problem that does not exist.
+//
+// Codes are HRESULTs, so Go's ExitCode() returns them sign-extended; compare
+// against the unsigned value.
+func wingetExitMeaning(code int) (string, bool) {
+	switch uint32(code) {
+	case 0x8A15002B:
+		return "already at the latest version - no upgrade applicable", true
+	case 0x8A150014:
+		return "no matching package found in the configured sources", false
+	case 0x8A150062:
+		return "the package is already installed", true
+	case 0x8A15010C:
+		return "cancelled", false
+	case 0x8A150045:
+		return "another package operation is already running - WinGet allows only one at a time", false
+	}
+	return "", false
+}
+
 // InstalledAppIDs returns the set of our catalogue AppEntry.ID values that
 // winget/choco reports as already installed, so the UI can grey out
 // "Install" and enable "Uninstall" per app without a slow per-app probe.
@@ -46,16 +84,28 @@ func InstalledAppIDs(ctx context.Context, m PackageManager) (map[string]bool, er
 	var args []string
 	switch m {
 	case WinGet:
-		args = []string{"list", "--accept-source-agreements"}
+		args = []string{"list", "--accept-source-agreements", "--disable-interactivity"}
 	case Chocolatey:
 		args = []string{"list", "--limit-output"}
 	}
 
 	ctx, cancel := context.WithTimeout(ctx, 60*time.Second)
 	defer cancel()
-	out, err := exec.CommandContext(ctx, string(m), args...).CombinedOutput()
+
+	cmd := exec.CommandContext(ctx, string(m), args...)
+	procattr.Hide(cmd)
+	out, err := cmd.CombinedOutput()
 	if err != nil {
-		return nil, fmt.Errorf("%s list failed: %w", m, err)
+		// An older WinGet rejects --disable-interactivity outright. Retry
+		// without it rather than reporting the whole app list as unavailable.
+		if m == WinGet && strings.Contains(string(out), "disable-interactivity") {
+			retry := exec.CommandContext(ctx, string(m), "list", "--accept-source-agreements")
+			procattr.Hide(retry)
+			out, err = retry.CombinedOutput()
+		}
+		if err != nil {
+			return nil, fmt.Errorf("%s list failed: %w", m, err)
+		}
 	}
 	text := string(out)
 
@@ -79,10 +129,15 @@ func InstalledAppIDs(ctx context.Context, m PackageManager) (map[string]bool, er
 
 	// WinGet's table output has no stable column separator we can rely on
 	// across locales and terminal widths, but the package id is always a
-	// single token — matching each catalogue id's literal text against the
-	// whole listing is more robust than parsing columns.
+	// single whitespace-delimited token. Matching tokens rather than doing a
+	// substring search stops "Google.Chrome" reporting as installed because
+	// "Google.ChromeRemoteDesktop" happens to be present.
+	tokens := map[string]bool{}
+	for _, field := range strings.Fields(text) {
+		tokens[strings.ToLower(field)] = true
+	}
 	for _, a := range Apps() {
-		if a.Winget != "" && strings.Contains(text, a.Winget) {
+		if a.Winget != "" && tokens[strings.ToLower(a.Winget)] {
 			installed[a.ID] = true
 		}
 	}
@@ -109,6 +164,19 @@ func UninstallApps(ctx context.Context, ids []string, m PackageManager, sink Sin
 		}
 		return []string{"uninstall", "--id", pkgID, "--exact", "--silent",
 			"--accept-source-agreements"}
+	})
+}
+
+// UpgradeApps upgrades specific apps, which is what the per-app "Update"
+// button in the UI needs. Upgrading everything when the technician asked for
+// one package is not a reasonable interpretation of that click.
+func UpgradeApps(ctx context.Context, ids []string, m PackageManager, sink Sink) []error {
+	return forEachApp(ctx, ids, m, sink, "upgrade", func(pkgID string, m PackageManager) []string {
+		if m == Chocolatey {
+			return []string{"upgrade", pkgID, "-y", "--no-progress"}
+		}
+		return []string{"upgrade", "--id", pkgID, "--exact", "--silent",
+			"--accept-package-agreements", "--accept-source-agreements"}
 	})
 }
 
@@ -168,25 +236,75 @@ func forEachApp(
 }
 
 // streamExec runs an arbitrary executable (winget/choco), streaming combined
-// output line by line under jobID.
+// output to the UI as it arrives.
+//
+// The previous implementation called CombinedOutput, which blocks until the
+// process exits and only then replays every line at once. For a package
+// install that means the log pane stays empty for the entire download and the
+// technician has no way to tell a slow download from a hung one. Start/Wait
+// with a pipe is the whole fix.
 func streamExec(ctx context.Context, jobID, name string, args []string, sink Sink) error {
 	if sink == nil {
 		sink = func(Job) {}
 	}
-	sink(Job{ID: jobID, Kind: "started", Message: strings.Join(append([]string{name}, args...), " "), At: time.Now()})
+	sink(Job{
+		ID:      jobID,
+		Kind:    "started",
+		Message: strings.Join(append([]string{name}, args...), " "),
+		At:      time.Now(),
+	})
 
 	cmd := exec.CommandContext(ctx, name, args...)
-	out, err := cmd.CombinedOutput()
-	for _, line := range strings.Split(string(out), "\n") {
-		line = strings.TrimSpace(line)
-		if line != "" {
-			sink(Job{ID: jobID, Kind: "log", Message: line, At: time.Now()})
-		}
-	}
-	if err != nil {
+	procattr.Hide(cmd)
+
+	pipeReader, pipeWriter := io.Pipe()
+	cmd.Stdout = pipeWriter
+	cmd.Stderr = pipeWriter
+
+	if err := cmd.Start(); err != nil {
+		pipeWriter.Close()
 		sink(Job{ID: jobID, Kind: "error", Message: err.Error(), At: time.Now()})
 		return err
 	}
+
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		streamLines(pipeReader, jobID, sink)
+	}()
+
+	waitErr := cmd.Wait()
+	pipeWriter.Close()
+	<-done
+	pipeReader.Close()
+
+	if waitErr != nil {
+		exitCode := -1
+		var exitErr *exec.ExitError
+		if errors.As(waitErr, &exitErr) {
+			exitCode = exitErr.ExitCode()
+		}
+
+		if name == string(WinGet) {
+			if meaning, benign := wingetExitMeaning(exitCode); meaning != "" {
+				if benign {
+					sink(Job{ID: jobID, Kind: "finished", Message: meaning, At: time.Now()})
+					return nil
+				}
+				sink(Job{ID: jobID, Kind: "error", Message: meaning, At: time.Now()})
+				return fmt.Errorf("%s: %s", name, meaning)
+			}
+			// An unrecognised WinGet code is far more useful as a hex HRESULT
+			// than as the sign-extended decimal Go hands back.
+			msg := fmt.Sprintf("%s exited with 0x%08X", name, uint32(exitCode))
+			sink(Job{ID: jobID, Kind: "error", Message: msg, At: time.Now()})
+			return errors.New(msg)
+		}
+
+		sink(Job{ID: jobID, Kind: "error", Message: waitErr.Error(), At: time.Now()})
+		return waitErr
+	}
+
 	sink(Job{ID: jobID, Kind: "finished", Message: "done", At: time.Now()})
 	return nil
 }

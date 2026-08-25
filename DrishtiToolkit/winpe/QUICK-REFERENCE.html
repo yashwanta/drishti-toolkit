@@ -1,0 +1,102 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Drishti WinPE — Bench Quick Reference</title>
+<style>
+  :root { --ink:#111; --mut:#555; --line:#bbb; --accent:#0b6b86; --gold:#8a6d24; }
+  * { box-sizing: border-box; }
+  html,body { margin:0; padding:0; background:#fff; color:var(--ink);
+    font-family: "Segoe UI", Arial, sans-serif; font-size:11px; line-height:1.35; }
+  .card { width:7.5in; margin:0 auto; padding:0.35in 0.4in; }
+  header { display:flex; justify-content:space-between; align-items:flex-end;
+    border-bottom:2px solid var(--accent); padding-bottom:6px; margin-bottom:10px; }
+  h1 { font-size:17px; margin:0; }
+  h1 span { color:var(--accent); }
+  .tag { font-style:italic; color:var(--gold); font-size:10.5px; }
+  .owner { text-align:right; font-size:9.5px; color:var(--mut); }
+  h2 { font-size:11.5px; text-transform:uppercase; letter-spacing:.5px;
+    color:var(--accent); margin:12px 0 4px; border-bottom:1px solid var(--line); padding-bottom:2px; }
+  .cols { display:flex; gap:16px; }
+  .col { flex:1; min-width:0; }
+  code, pre { font-family: Consolas, "Courier New", monospace; }
+  pre { background:#f3f3f3; border:1px solid var(--line); border-radius:4px;
+    padding:5px 7px; margin:4px 0; white-space:pre-wrap; font-size:10px; }
+  table { width:100%; border-collapse:collapse; margin:2px 0; }
+  td,th { border:1px solid var(--line); padding:2px 5px; text-align:left; font-size:10px; }
+  th { background:#eef4f6; }
+  ol { margin:4px 0 4px 16px; padding:0; }
+  li { margin:2px 0; }
+  .warn { background:#fff6e5; border:1px solid #e3c37a; border-radius:4px; padding:5px 7px; margin:4px 0; font-size:10px; }
+  .step { font-weight:700; color:var(--accent); }
+  footer { margin-top:12px; border-top:1px solid var(--line); padding-top:5px;
+    font-size:9px; color:var(--mut); text-align:center; }
+  @media print { .card { width:auto; padding:0.3in; } body { font-size:10.5px; } }
+</style>
+</head>
+<body>
+<div class="card">
+  <header>
+    <div>
+      <h1>Drishti <span>WinPE</span> — Bench Quick Reference</h1>
+      <div class="tag">See what's wrong. Fix what matters.</div>
+    </div>
+    <div class="owner">Lexington PC Clinic<br>drishtinoc.com</div>
+  </header>
+
+  <h2>Build the USB (once, on the bench PC)</h2>
+  <ol>
+    <li>One-time: install <b>Windows ADK</b> + <b>WinPE add-on</b> (free, Microsoft).</li>
+    <li>Normal terminal: <code>.\build\Build-All.ps1</code></li>
+    <li>Start menu → <b>Deployment and Imaging Tools Environment</b> → Run as admin.</li>
+    <li>Plug in 8&nbsp;GB+ USB (gets wiped), then:</li>
+  </ol>
+  <pre>powershell -ExecutionPolicy Bypass -File .\winpe\Make-Drishti-WinPE.ps1 -Usb E:</pre>
+  <div style="font-size:10px;color:var(--mut)">Add <code>-Iso</code> for a burnable ISO. Reuse the same USB on any machine; rebuild only to refresh the tools.</div>
+
+  <div class="cols">
+    <div class="col">
+      <h2>Boot the target from USB</h2>
+      <table>
+        <tr><th>Brand</th><th>Boot-menu key</th></tr>
+        <tr><td>Dell</td><td>F12</td></tr>
+        <tr><td>HP</td><td>F9 (or Esc)</td></tr>
+        <tr><td>Lenovo</td><td>F12 (Fn+F12)</td></tr>
+        <tr><td>ASUS / Acer</td><td>F12 or Esc</td></tr>
+        <tr><td>MSI / Gigabyte</td><td>F11 / F12</td></tr>
+        <tr><td>Generic</td><td>F12 / F11 / F8 / Esc</td></tr>
+      </table>
+      <div style="font-size:10px;margin-top:3px">UEFI/Secure Boot: pick the entry starting <b>"UEFI: &lt;USB&gt;"</b>. Lands in <b>X:\Drishti</b>.</div>
+      <div class="warn"><b>Drive letters in WinPE:</b> RAM disk = <b>X:</b>. The machine's Windows is usually <b>D:</b> (not C:). Run <code>-List</code> to confirm.</div>
+    </div>
+
+    <div class="col">
+      <h2>Reset a local password</h2>
+      <pre>cd X:\Drishti
+powershell -ExecutionPolicy Bypass `
+  .\tools\Reset-LocalPassword.ps1 -List
+powershell -ExecutionPolicy Bypass `
+  .\tools\Reset-LocalPassword.ps1 -Target D: -Enable -IAmAuthorized</pre>
+      <div style="font-size:10px">Reboot → login screen → <b>Ease of Access</b> (or Win+U) → SYSTEM prompt:</div>
+      <pre>net user "Name" NewPass123!   (set)
+net user "Name" ""            (blank)
+net user "Name" /active:yes   (enable)</pre>
+      <div class="warn"><b>Always revert:</b><br><code>...Reset-LocalPassword.ps1 -Target D: -Revert</code></div>
+    </div>
+  </div>
+
+  <h2>BitLocker (recovery only — never a bypass)</h2>
+  <pre>.\tools\BitLocker-KeyHunt.ps1 -Drive D:                              (find the recovery key ID)
+.\tools\Unlock-BitLocker.ps1 -Drive D: -RecoveryPassword &lt;48-digits&gt;  (unlock once you have the key)</pre>
+
+  <div class="warn">
+    <b>Rules:</b> Local accounts only (domain = reset on the DC). No encryption bypass — a
+    BitLocker-<i>locked</i> drive is refused; unlock with the recovery key first. Blanking a
+    password loses that account's EFS / saved credentials / DPAPI. Authorized machines only.
+    WinPE resets on reboot — save exports to the target drive or USB.
+  </div>
+
+  <footer>Drishti NOC — Lexington PC Clinic — https://www.drishtinoc.com &nbsp;·&nbsp; © Lexington PC Clinic. All rights reserved. &nbsp;·&nbsp; Print: Ctrl+P (fits one page)</footer>
+</div>
+</body>
+</html>

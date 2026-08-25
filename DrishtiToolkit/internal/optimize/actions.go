@@ -1,3 +1,10 @@
+// Drishti Windows Repair Toolkit
+// Copyright (c) Lexington PC Clinic. All rights reserved.
+// Owner:   Lexington PC Clinic - https://www.lexingtonpcclinic.com
+// Product: Drishti NOC - https://www.drishtinoc.com
+// Proprietary and confidential. Unauthorised copying, distribution or
+// rebranding is prohibited. This notice is part of the Software; do not remove.
+
 package optimize
 
 import (
@@ -49,9 +56,17 @@ func FindPanel(id string) (LegacyPanel, bool) {
 	return LegacyPanel{}, false
 }
 
+// DefaultTweakTimeout bounds a tweak that does not ask for longer. Most of
+// them write one registry value and return immediately.
+const DefaultTweakTimeout = 2 * time.Minute
+
 // ApplyTweak runs a tweak's Apply script and returns its combined output.
 func ApplyTweak(t Tweak) (string, error) {
-	return runPSTimeout(t.Apply, 2*time.Minute)
+	timeout := DefaultTweakTimeout
+	if t.TimeoutSeconds > 0 {
+		timeout = time.Duration(t.TimeoutSeconds) * time.Second
+	}
+	return runPSTimeout(t.Apply, timeout)
 }
 
 // UndoTweak runs a tweak's Undo script. Callers must check t.OneShot first —

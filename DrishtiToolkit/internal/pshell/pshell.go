@@ -1,3 +1,10 @@
+// Drishti Windows Repair Toolkit
+// Copyright (c) Lexington PC Clinic. All rights reserved.
+// Owner:   Lexington PC Clinic - https://www.lexingtonpcclinic.com
+// Product: Drishti NOC - https://www.drishtinoc.com
+// Proprietary and confidential. Unauthorised copying, distribution or
+// rebranding is prohibited. This notice is part of the Software; do not remove.
+
 // Package pshell resolves and invokes a PowerShell interpreter. It is the one
 // place that logic lives — internal/optimize and internal/browsermem both
 // need it, and previously each carried its own copy.
@@ -11,6 +18,8 @@ import (
 	"os/exec"
 	"path/filepath"
 	"time"
+
+	"drishti/toolkit/internal/procattr"
 )
 
 // Resolve locates an interpreter the same way internal/engine does: the
@@ -31,15 +40,27 @@ func Resolve() (string, error) {
 	return "", fmt.Errorf("no PowerShell interpreter found")
 }
 
-// Run executes a script and returns combined stdout+stderr. Intended for
-// short, synchronous commands where nothing needs to stream to the UI.
-func Run(ctx context.Context, script string) (string, error) {
+// Command builds a PowerShell invocation with the toolkit's standard flags and
+// a hidden console. Use this rather than exec.Command directly, so no caller
+// can accidentally flash a black window at the technician.
+func Command(ctx context.Context, script string) (*exec.Cmd, error) {
 	shell, err := Resolve()
 	if err != nil {
-		return "", err
+		return nil, err
 	}
 	cmd := exec.CommandContext(ctx, shell,
 		"-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-Command", script)
+	procattr.Hide(cmd)
+	return cmd, nil
+}
+
+// Run executes a script and returns combined stdout+stderr. Intended for
+// short, synchronous commands where nothing needs to stream to the UI.
+func Run(ctx context.Context, script string) (string, error) {
+	cmd, err := Command(ctx, script)
+	if err != nil {
+		return "", err
+	}
 	var out bytes.Buffer
 	cmd.Stdout = &out
 	cmd.Stderr = &out

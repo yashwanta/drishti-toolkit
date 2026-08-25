@@ -1,3 +1,12 @@
+/*
+ * Drishti Windows Repair Toolkit
+ * Copyright (c) Lexington PC Clinic. All rights reserved.
+ * Owner:   Lexington PC Clinic - https://www.lexingtonpcclinic.com
+ * Product: Drishti NOC - https://www.drishtinoc.com
+ * Proprietary and confidential. Unauthorised copying, distribution or
+ * rebranding is prohibited. This notice is part of the Software; do not remove.
+ */
+
 // Thin wrapper over the Wails runtime.
 //
 // Two reasons this exists rather than importing wailsjs directly everywhere:
@@ -28,6 +37,27 @@ interface WailsGo {
   main: {
     App: {
       GetEnvironment(): Promise<Environment>;
+      About(): Promise<{
+        product: string;
+        tagline: string;
+        owner: string;
+        ownerSite: string;
+        productSite: string;
+        copyright: string;
+        license: string;
+        version: string;
+        commit: string;
+      }>;
+      ListInstalledPrograms(): Promise<InstalledProgram[]>;
+      DeepUninstall(names: string[], scanOnly: boolean): Promise<void>;
+      IsRebootPending(): Promise<boolean>;
+      RestartWindows(): Promise<void>;
+      AbortRestart(): Promise<void>;
+      RunRepairChain(includeChkdsk: boolean): Promise<void>;
+      ListVolumes(): Promise<VolumeInfo[]>;
+      RepairDrive(letter: string, mode: string): Promise<void>;
+      ListLocalAccounts(): Promise<LocalAccount[]>;
+      ResetLocalPassword(name: string, mode: string, newPassword: string): Promise<void>;
       ListModules(): Promise<Module[]>;
       DefaultSelection(): Promise<string[]>;
       StartScan(req: {
@@ -50,6 +80,7 @@ interface WailsGo {
       PackageManagerAvailable(manager: string): Promise<boolean>;
       InstallApps(ids: string[], manager: string): Promise<void>;
       UninstallApps(ids: string[], manager: string): Promise<void>;
+      UpgradeApps(ids: string[], manager: string): Promise<void>;
       UpgradeAllApps(manager: string): Promise<void>;
 
       ListTweaks(): Promise<Tweak[]>;
@@ -104,6 +135,67 @@ const app = () => {
 
 export const getEnvironment = (): Promise<Environment> =>
   isWailsAvailable() ? app().GetEnvironment() : Promise.resolve(mockEnvironment);
+
+const mockAbout = {
+  tagline: "See what's wrong. Fix what matters.",
+  owner: "Lexington PC Clinic",
+  ownerSite: "https://www.lexingtonpcclinic.com",
+  productSite: "https://www.drishtinoc.com",
+  copyright: "© Lexington PC Clinic. All rights reserved.",
+  version: "dev",
+};
+export const getAbout = () =>
+  isWailsAvailable() ? app().About() : Promise.resolve(mockAbout);
+
+export interface InstalledProgram {
+  name: string;
+  publisher: string;
+  version: string;
+  installLocation: string;
+}
+export const listInstalledPrograms = (): Promise<InstalledProgram[]> =>
+  isWailsAvailable() ? app().ListInstalledPrograms() : Promise.resolve([]);
+export const deepUninstall = (names: string[], scanOnly: boolean): Promise<void> =>
+  app().DeepUninstall(names, scanOnly);
+export const isRebootPending = (): Promise<boolean> =>
+  isWailsAvailable() ? app().IsRebootPending() : Promise.resolve(false);
+export const restartWindows = (): Promise<void> => app().RestartWindows();
+export const abortRestart = (): Promise<void> => app().AbortRestart();
+export const runRepairChain = (includeChkdsk: boolean): Promise<void> =>
+  app().RunRepairChain(includeChkdsk);
+
+export interface VolumeInfo {
+  letter: string;
+  label: string;
+  fileSystem: string;
+  sizeGB: number;
+  freeGB: number;
+  isSystem: boolean;
+  isRemovable: boolean;
+  health: string;
+  dirty: boolean;
+}
+export const listVolumes = (): Promise<VolumeInfo[]> =>
+  isWailsAvailable() ? app().ListVolumes() : Promise.resolve([]);
+export const repairDrive = (letter: string, mode: string): Promise<void> =>
+  app().RepairDrive(letter, mode);
+
+export interface LocalAccount {
+  name: string;
+  fullName: string;
+  enabled: boolean;
+  isAdmin: boolean;
+  locked: boolean;
+  passwordRequired: boolean;
+  lastLogon: string;
+}
+export const listLocalAccounts = (): Promise<LocalAccount[]> =>
+  isWailsAvailable() ? app().ListLocalAccounts() : Promise.resolve([]);
+export const resetLocalPassword = (
+  name: string,
+  mode: string,
+  newPassword: string,
+): Promise<void> => app().ResetLocalPassword(name, mode, newPassword);
 
 export const listModules = (): Promise<Module[]> =>
   isWailsAvailable() ? app().ListModules() : Promise.resolve(mockModules);
@@ -163,6 +255,7 @@ export const packageManagerAvailable = (manager: string): Promise<boolean> =>
 
 export const installApps = (ids: string[], manager: string) => app().InstallApps(ids, manager);
 export const uninstallApps = (ids: string[], manager: string) => app().UninstallApps(ids, manager);
+export const upgradeApps = (ids: string[], manager: string) => app().UpgradeApps(ids, manager);
 export const upgradeAllApps = (manager: string) => app().UpgradeAllApps(manager);
 
 export const listTweaks = (): Promise<Tweak[]> =>
