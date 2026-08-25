@@ -10,20 +10,6 @@
     THE build command. Produces the dev build for THIS computer and refreshes
     the Distribute folder in one go, so the two never drift apart.
 
-.DESCRIPTION
-    Run this instead of "wails build". It:
-
-      1. Builds the standard release ONCE (stripped, version-stamped).
-      2. Leaves it runnable in place at  build\bin\  with engines\ and tools\
-         beside it - this is the copy you run and test on this machine.
-      3. Copies that exact payload into
-         build\Distribute\DrishtiToolkit-<ver>\   (the shippable folder).
-      4. If garble is installed, also builds a PROTECTED (obfuscated) copy into
-         build\Distribute\DrishtiToolkit-<ver>-protected\ .
-
-    Because dev and Distribute come from the SAME compile, what you test is
-    exactly what you ship.
-
 .PARAMETER Version
     Version to stamp and to name the Distribute folder. Defaults to the
     productVersion in wails.json, or today's date if that can't be read.
@@ -34,20 +20,48 @@
 .PARAMETER SkipProtected
     Skip the garble (obfuscated) build - dev + standard Distribute only.
 
+.PARAMETER Trial
+    Build the 14-day trial edition (DrishtiToolkit-Trial.exe).
+    Reads the license signing secret from build\.build-secrets.ps1.
+    Do NOT pass the secret on the command line.
+
 .EXAMPLE
     .\build\Build-All.ps1
     .\build\Build-All.ps1 -Zip
+    .\build\Build-All.ps1 -Trial
+    .\build\Build-All.ps1 -Trial -Zip
 #>
 [CmdletBinding()]
 param(
     [string]$Version,
     [switch]$Zip,
-    [switch]$SkipProtected
+    [switch]$SkipProtected,
+    [switch]$Trial
 )
 
 $ErrorActionPreference = 'Stop'
 $root = Split-Path -Parent $PSScriptRoot
 Set-Location $root
+
+# --- Trial: load license secret from private file (never from command line) ---
+$trialSecret = ''
+if ($Trial) {
+    $secretsFile = Join-Path $PSScriptRoot '.build-secrets.ps1'
+    if (-not (Test-Path $secretsFile)) {
+        Write-Host ''
+        Write-Host '  ERROR: build\.build-secrets.ps1 not found.' -ForegroundColor Red
+        Write-Host '  Create it with:  $DrishtiLicenseSecret = ''your-secret''' -ForegroundColor Yellow
+        Write-Host '  This file is gitignored — never commit it.' -ForegroundColor Yellow
+        exit 1
+    }
+    . $secretsFile
+    if (-not $DrishtiLicenseSecret) {
+        Write-Host '  ERROR: $DrishtiLicenseSecret not set in build\.build-secrets.ps1' -ForegroundColor Red
+        exit 1
+    }
+    $trialSecret = $DrishtiLicenseSecret
+    Write-Host '  Trial mode: license secret loaded from build\.build-secrets.ps1' -ForegroundColor DarkGray
+}
 
 # --- Version -------------------------------------------------------------
 if (-not $Version) {
@@ -59,19 +73,23 @@ if (-not $Version) {
 if (-not $Version) { $Version = (Get-Date -Format 'yyyy.MM.dd') }
 
 $binDir   = Join-Path $root 'build\bin'
-$binExe   = Join-Path $binDir 'DrishtiToolkit.exe'
 $distRoot = Join-Path $root 'build\Distribute'
+$exeName    = if ($Trial) { 'DrishtiToolkit-Trial.exe' } else { 'DrishtiToolkit.exe' }
+$binExe     = Join-Path $binDir $exeName
+$distSuffix = if ($Trial) { "$Version-Trial" } else { $Version }
 
-Write-Host "=== Drishti Toolkit :: Build-All (dev + Distribute) ===" -ForegroundColor Cyan
+Write-Host ''
+Write-Host ("=== Drishti Toolkit :: Build-All ({0}) ===" -f $(if ($Trial) {'TRIAL EDITION'} else {'dev + Distribute'})) -ForegroundColor Cyan
 Write-Host ("  Version : {0}" -f $Version)
+if ($Trial) { Write-Host "  Edition : Trial (14-day, license key activation)" -ForegroundColor Yellow }
 
 # --- Guard: a running instance locks the exe -----------------------------
-$live = Get-Process -Name 'DrishtiToolkit' -ErrorAction SilentlyContinue
+$procName = if ($Trial) { 'DrishtiToolkit-Trial' } else { 'DrishtiToolkit' }
+$live = Get-Process -Name $procName -ErrorAction SilentlyContinue
 if ($live) {
     Write-Host ''
-    Write-Host '  DrishtiToolkit is RUNNING - it locks build\bin\DrishtiToolkit.exe.' -ForegroundColor Red
+    Write-Host ("  {0} is RUNNING - it locks the exe." -f $exeName) -ForegroundColor Red
     Write-Host '  Close every open copy of the app, then run this again.' -ForegroundColor Yellow
-    Write-Host ('  (PID(s): {0})' -f ($live.Id -join ', ')) -ForegroundColor DarkGray
     exit 1
 }
 
@@ -87,51 +105,58 @@ if (Test-Path $stamp) {
     & $stamp -Root $root | Out-Null
 }
 
-$ldflags = "-s -w -X 'main.appVersion=$Version' -X 'main.appCommit=$commit'"
+$trialVersion = if ($Trial) { "$Version-Trial" } else { $Version }
+$ldflags = "-s -w -X 'main.appVersion=$trialVersion' -X 'main.appCommit=$commit'"
+if ($Trial) {
+    $ldflags += " -X 'main.buildEdition=trial' -X 'main.licenseSecret=$trialSecret'"
+}
 
 function Invoke-WailsBuild {
     param([switch]$Obfuscate)
-    # Never -clean: it wipes build\bin (engines included). Remove only the exe
-    # and throwaway runtime data.
     Remove-Item $binExe -Force -ErrorAction SilentlyContinue
     Remove-Item (Join-Path $binDir 'Data') -Recurse -Force -ErrorAction SilentlyContinue
     $wargs = @('build', '-ldflags', $ldflags, '-trimpath')
     if ($Obfuscate) { $wargs += @('-compiler', 'garble') }
     Write-Host ''
     Write-Host ("Building {0} ..." -f $(if ($Obfuscate) {'PROTECTED (garble)'} else {'standard'})) -ForegroundColor Cyan
-    Write-Host ("Running: wails {0}" -f ($wargs -join ' ')) -ForegroundColor DarkGray
+    $safeArgs = ($wargs -join ' ') -replace [regex]::Escape($trialSecret), '***'
+    Write-Host ("Running: wails {0}" -f $safeArgs) -ForegroundColor DarkGray
     & wails @wargs
-    if ($LASTEXITCODE -ne 0 -or -not (Test-Path $binExe)) {
-        throw ("wails build failed ({0})." -f $(if ($Obfuscate) {'protected'} else {'standard'}))
+    if ($LASTEXITCODE -ne 0) { throw ("wails build failed.") }
+    if ($Trial) {
+        $defaultExe = Join-Path $binDir 'DrishtiToolkit.exe'
+        if ((Test-Path $defaultExe) -and $defaultExe -ne $binExe) {
+            Move-Item $defaultExe $binExe -Force
+        }
     }
 }
 
-# Copy engines\ and tools\ next to a target exe (needed at runtime).
 function Sync-Runtime {
     param([string]$Dest)
-    foreach ($f in @('engines','tools')) {
+    foreach ($f in @('engines', 'tools')) {
         $src = Join-Path $root $f
         if (Test-Path $src) {
             $dst = Join-Path $Dest $f
             New-Item -ItemType Directory -Path $dst -Force | Out-Null
             Copy-Item (Join-Path $src '*') -Destination $dst -Recurse -Force
+            if ($Trial) {
+                Remove-Item (Join-Path $dst 'New-DrishtiLicense.ps1') -Force -ErrorAction SilentlyContinue
+            }
         }
     }
 }
 
-# Assemble a clean, self-contained client folder from the current build\bin exe.
 function Assemble-Payload {
     param([string]$Dest)
     if (Test-Path $Dest) { Remove-Item $Dest -Recurse -Force }
     New-Item -ItemType Directory -Path $Dest -Force | Out-Null
     Copy-Item $binExe -Destination $Dest -Force
     Sync-Runtime -Dest $Dest
-    foreach ($file in @('HOW-TO-USE.md','LICENSE')) {
+    foreach ($file in @('HOW-TO-USE.md', 'LICENSE')) {
         $src = Join-Path $root $file
         if (Test-Path $src) { Copy-Item $src -Destination $Dest -Force }
     }
-    # Strip anything that must never reach a client.
-    foreach ($junk in @('_testout','_to_delete','Data')) {
+    foreach ($junk in @('_testout', '_to_delete', 'Data')) {
         Get-ChildItem -Path $Dest -Recurse -Directory -Filter $junk -ErrorAction SilentlyContinue |
             Remove-Item -Recurse -Force -ErrorAction SilentlyContinue
     }
@@ -141,25 +166,31 @@ function Assemble-Payload {
 
 New-Item -ItemType Directory -Path $distRoot -Force | Out-Null
 
-# --- 1. Standard build: serves BOTH dev (build\bin) and Distribute --------
 Invoke-WailsBuild
-Sync-Runtime -Dest $binDir          # dev copy runnable in place
-$standardDir = Join-Path $distRoot ("DrishtiToolkit-{0}" -f $Version)
-Assemble-Payload -Dest $standardDir # shippable copy from the same exe
+Sync-Runtime -Dest $binDir
+$standardDir = Join-Path $distRoot ("DrishtiToolkit-{0}" -f $distSuffix)
+Assemble-Payload -Dest $standardDir
 Write-Host ''
-Write-Host ("  DEV build      : {0}" -f $binExe) -ForegroundColor Green
-Write-Host ("  Distribute std : {0}" -f $standardDir) -ForegroundColor Green
+Write-Host ("  Build output   : {0}" -f $binExe) -ForegroundColor Green
+Write-Host ("  Distribute     : {0}" -f $standardDir) -ForegroundColor Green
 
-# --- 2. Protected (obfuscated) Distribute copy ----------------------------
+if ($Trial) {
+    Write-Host ''
+    Write-Host '  TRIAL SECURITY CHECK:' -ForegroundColor Yellow
+    if (Test-Path (Join-Path $standardDir 'tools\New-DrishtiLicense.ps1')) {
+        Write-Host '  !! ERROR: New-DrishtiLicense.ps1 in trial package!' -ForegroundColor Red
+    } else {
+        Write-Host '  OK: New-DrishtiLicense.ps1 correctly excluded.' -ForegroundColor Green
+    }
+}
+
 $protectedDir = $null
-if (-not $SkipProtected) {
+if (-not $SkipProtected -and -not $Trial) {
     if (Get-Command garble -ErrorAction SilentlyContinue) {
         Invoke-WailsBuild -Obfuscate
-        $protectedDir = Join-Path $distRoot ("DrishtiToolkit-{0}-protected" -f $Version)
+        $protectedDir = Join-Path $distRoot ("DrishtiToolkit-{0}-protected" -f $distSuffix)
         Assemble-Payload -Dest $protectedDir
         Write-Host ("  Distribute prot: {0}" -f $protectedDir) -ForegroundColor Green
-        # Rebuild the dev/standard exe so build\bin is the plain (debuggable)
-        # build, not the garbled one left behind by the protected compile.
         Invoke-WailsBuild
         Sync-Runtime -Dest $binDir
     } else {
@@ -169,7 +200,6 @@ if (-not $SkipProtected) {
     }
 }
 
-# --- 3. Optional zips -----------------------------------------------------
 if ($Zip) {
     Write-Host ''
     foreach ($dir in @($standardDir, $protectedDir)) {
@@ -184,6 +214,12 @@ if ($Zip) {
 
 Write-Host ''
 Write-Host "Done." -ForegroundColor Green
-Write-Host ("  Run/test on THIS computer:  {0}" -f $binExe) -ForegroundColor White
-Write-Host ("  Hand to clients:            {0}\" -f $distRoot) -ForegroundColor White
-Write-Host "Each Distribute folder is self-contained - ship the whole folder, not just the exe." -ForegroundColor Cyan
+if ($Trial) {
+    Write-Host ("  Trial exe    : {0}" -f $binExe) -ForegroundColor White
+    Write-Host ("  Ship to site : {0}" -f $standardDir) -ForegroundColor White
+    Write-Host "  Generate keys: .\tools\New-DrishtiLicense.ps1 -CustomerID LPC001" -ForegroundColor Cyan
+} else {
+    Write-Host ("  Run/test on THIS computer:  {0}" -f $binExe) -ForegroundColor White
+    Write-Host ("  Hand to clients:            {0}\" -f $distRoot) -ForegroundColor White
+    Write-Host "Each Distribute folder is self-contained - ship the whole folder, not just the exe." -ForegroundColor Cyan
+}

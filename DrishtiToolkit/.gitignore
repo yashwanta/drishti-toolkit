@@ -1,4 +1,5 @@
 # Sensitive — never commit
+build/.build-secrets.ps1
 tools/New-DrishtiLicense.ps1
 
 # Build outputs
