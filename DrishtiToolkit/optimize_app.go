@@ -1,3 +1,10 @@
+// Drishti Windows Repair Toolkit
+// Copyright (c) Lexington PC Clinic. All rights reserved.
+// Owner:   Lexington PC Clinic - https://www.lexingtonpcclinic.com
+// Product: Drishti NOC - https://www.drishtinoc.com
+// Proprietary and confidential. Unauthorised copying, distribution or
+// rebranding is prohibited. This notice is part of the Software; do not remove.
+
 package main
 
 // Wails bindings for the Optimize surface: app install/uninstall, tweaks,
@@ -12,6 +19,7 @@ package main
 
 import (
 	"fmt"
+	"strings"
 	"time"
 
 	"github.com/wailsapp/wails/v2/pkg/runtime"
@@ -70,6 +78,16 @@ func (a *App) InstallApps(ids []string, manager string) error {
 func (a *App) UninstallApps(ids []string, manager string) error {
 	return a.runOptimizeJob("uninstall-apps", func() []error {
 		return optimize.UninstallApps(a.ctx, ids, optimize.PackageManager(manager), a.optimizeSink())
+	}, map[string]any{"ids": ids, "manager": manager})
+}
+
+// UpgradeApps upgrades only the given catalogue app ids. This is what a
+// per-app "Update" button needs: upgrading every stale package on the machine
+// because the technician clicked Update next to Chrome is not a reasonable
+// reading of that click, and on a managed fleet it is an unwelcome surprise.
+func (a *App) UpgradeApps(ids []string, manager string) error {
+	return a.runOptimizeJob("upgrade-apps", func() []error {
+		return optimize.UpgradeApps(a.ctx, ids, optimize.PackageManager(manager), a.optimizeSink())
 	}, map[string]any{"ids": ids, "manager": manager})
 }
 
@@ -202,7 +220,18 @@ func (a *App) runTweaks(ids []string, apply bool) []TweakResult {
 			out = append(out, TweakResult{ID: id, Applied: false, Message: err.Error()})
 			continue
 		}
-		out = append(out, TweakResult{ID: id, Applied: true, Message: "done"})
+		// Surface what the script actually said. Reporting a bare "done"
+		// throws away the only evidence the technician has that anything
+		// happened - "Disk Cleanup - done" is indistinguishable from a
+		// cleanup that deleted nothing at all.
+		message := strings.TrimSpace(output)
+		if message == "" {
+			message = "done"
+		} else {
+			// Scripts may emit several lines; the UI shows one.
+			message = strings.Join(strings.Fields(strings.ReplaceAll(message, "\n", " ")), " ")
+		}
+		out = append(out, TweakResult{ID: id, Applied: true, Message: message})
 	}
 	return out
 }

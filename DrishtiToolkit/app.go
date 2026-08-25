@@ -1,3 +1,10 @@
+// Drishti Windows Repair Toolkit
+// Copyright (c) Lexington PC Clinic. All rights reserved.
+// Owner:   Lexington PC Clinic - https://www.lexingtonpcclinic.com
+// Product: Drishti NOC - https://www.drishtinoc.com
+// Proprietary and confidential. Unauthorised copying, distribution or
+// rebranding is prohibited. This notice is part of the Software; do not remove.
+
 package main
 
 import (
@@ -43,6 +50,12 @@ func NewApp() *App {
 func (a *App) startup(ctx context.Context) {
 	a.ctx = ctx
 	a.dataDir = sysinfo.DataDir()
+
+	// Initialise trial/license state. Must happen before any bound method is
+	// callable, so it goes first. RecordFirstRun is idempotent — it stamps the
+	// first-run date exactly once and is a no-op on every subsequent launch.
+	trialManager = newTrialManager(a.dataDir)
+	trialManager.RecordFirstRun()
 
 	session := fmt.Sprintf("gui-%d", time.Now().Unix())
 	if log, err := audit.NewLog(filepath.Join(a.dataDir, "audit"), session, sysinfo.Host().CollectedBy); err == nil {

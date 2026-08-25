@@ -10,10 +10,10 @@
     "name": "Yash"
   },
   "info": {
-    "companyName": "Drishti",
+    "companyName": "Lexington PC Clinic",
     "productName": "Drishti Windows Repair Toolkit",
     "productVersion": "3.0.0",
-    "copyright": "Internal IT use",
-    "comments": "Portable Windows diagnostics, repair and security posture toolkit"
+    "copyright": "Copyright (c) Lexington PC Clinic. All rights reserved. https://www.drishtinoc.com",
+    "comments": "Drishti NOC - by Lexington PC Clinic - https://www.drishtinoc.com"
   }
 }

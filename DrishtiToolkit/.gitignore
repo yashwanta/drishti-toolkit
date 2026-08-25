@@ -1,0 +1,27 @@
+# Sensitive — never commit
+tools/New-DrishtiLicense.ps1
+
+# Build outputs
+build/bin/
+build/Distribute/
+dist/
+
+# Wails dev
+frontend/dist/
+frontend/node_modules/
+
+# Go
+*.exe
+*.test
+
+# Editor / OS
+.vscode/
+.idea/
+*.DS_Store
+Thumbs.db
+
+# Toolkit runtime data
+Data/
+_testout/
+_to_delete/
+frontend/src/.fuse_hidden*

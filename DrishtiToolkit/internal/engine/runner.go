@@ -1,3 +1,10 @@
+// Drishti Windows Repair Toolkit
+// Copyright (c) Lexington PC Clinic. All rights reserved.
+// Owner:   Lexington PC Clinic - https://www.lexingtonpcclinic.com
+// Product: Drishti NOC - https://www.drishtinoc.com
+// Proprietary and confidential. Unauthorised copying, distribution or
+// rebranding is prohibited. This notice is part of the Software; do not remove.
+
 // Package engine invokes PowerShell modules and turns their output into
 // schema.ModuleResult values. It owns the three-channel protocol described in
 // docs/SCHEMA.md: stdout for progress, a result file for data, exit code for
@@ -16,6 +23,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"syscall"
 	"time"
 
 	"drishti/toolkit/internal/schema"
@@ -207,6 +215,12 @@ func (r *Runner) Run(ctx context.Context, module string, opts RunOptions, sink S
 
 	cmd := exec.CommandContext(ctx, r.PowerShell, args...)
 	cmd.Dir = r.EnginesDir
+	// Hide the PowerShell console window — technicians should not see a flash
+	// of a black terminal every time a module runs.
+	cmd.SysProcAttr = &syscall.SysProcAttr{
+		HideWindow:    true,
+		CreationFlags: 0x08000000, // CREATE_NO_WINDOW
+	}
 
 	// Merge stdout and stderr into one ordered stream. PowerShell writes
 	// warnings to stderr, and interleaving them with progress in original
@@ -224,12 +238,22 @@ func (r *Runner) Run(ctx context.Context, module string, opts RunOptions, sink S
 		return failedResult(module, started, err, -1), err
 	}
 
-	// Capture the transcript while streaming it, so a failed module still has
-	// a readable log even though its result file is missing.
+	// Open the transcript file before the engine starts so lines are written
+	// incrementally.  A transcript written only at process-exit is lost when
+	// the application is killed mid-scan (e.g. user closes the window while
+	// a hung DISM is running) — incremental writes survive that scenario and
+	// let technicians see exactly where the engine was when it stopped.
+	logFile, logPath := r.createTranscriptFile(module)
+
 	var transcript strings.Builder
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
+		defer func() {
+			if logFile != nil {
+				logFile.Close()
+			}
+		}()
 		scanner := bufio.NewScanner(pipeReader)
 		// Engines can emit long inventory lines; the 64KB default is not enough.
 		scanner.Buffer(make([]byte, 0, 64*1024), 4*1024*1024)
@@ -237,6 +261,9 @@ func (r *Runner) Run(ctx context.Context, module string, opts RunOptions, sink S
 			line := scanner.Text()
 			transcript.WriteString(line)
 			transcript.WriteByte('\n')
+			if logFile != nil {
+				fmt.Fprintln(logFile, line)
+			}
 			kind, pct, msg := parseLine(line)
 			sink.Emit(Event{Module: module, Kind: kind, Percent: pct, Message: msg, At: time.Now()})
 		}
@@ -257,7 +284,7 @@ func (r *Runner) Run(ctx context.Context, module string, opts RunOptions, sink S
 		exitCode = -1
 	}
 
-	logPath := r.writeTranscript(module, transcript.String())
+	// logPath was set by createTranscriptFile; nothing more to write.
 
 	if ctx.Err() == context.DeadlineExceeded {
 		err := fmt.Errorf("engine %q exceeded its %s timeout", module, timeout)
@@ -267,34 +294,42 @@ func (r *Runner) Run(ctx context.Context, module string, opts RunOptions, sink S
 		return res, err
 	}
 
-	if waitErr != nil {
-		err := fmt.Errorf("engine %q exited with code %d", module, exitCode)
-		emit(EventError, err.Error(), 0)
-		res := failedResult(module, started, err, exitCode)
+	// When the engine exits non-zero it still tries to write a result file via
+	// Complete-Module -Failed. Prefer that over a bare synthesised result: it
+	// carries the actual error text the script captured in its catch block.
+	data, readErr := os.ReadFile(resultPath)
+	if readErr != nil {
+		var noFileErr error
+		if waitErr != nil {
+			noFileErr = fmt.Errorf("engine %q exited with code %d and wrote no result file", module, exitCode)
+		} else {
+			noFileErr = fmt.Errorf("engine %q exited cleanly but wrote no result file", module)
+		}
+		emit(EventError, noFileErr.Error(), 0)
+		res := failedResult(module, started, noFileErr, exitCode)
 		res.LogPath = logPath
-		return res, err
+		return res, noFileErr
 	}
 
-	data, err := os.ReadFile(resultPath)
-	if err != nil {
-		err = fmt.Errorf("engine %q exited cleanly but wrote no result file", module)
-		emit(EventError, err.Error(), 0)
-		res := failedResult(module, started, err, exitCode)
+	result, parseErr := schema.ParseModuleResult(data)
+	if parseErr != nil {
+		emit(EventError, parseErr.Error(), 0)
+		res := failedResult(module, started, parseErr, exitCode)
 		res.LogPath = logPath
-		return res, err
-	}
-
-	result, err := schema.ParseModuleResult(data)
-	if err != nil {
-		emit(EventError, err.Error(), 0)
-		res := failedResult(module, started, err, exitCode)
-		res.LogPath = logPath
-		return res, err
+		return res, parseErr
 	}
 
 	result.DurationMS = time.Since(started).Milliseconds()
 	result.ExitCode = exitCode
 	result.LogPath = logPath
+
+	if waitErr != nil {
+		// Non-zero exit with a valid result file: the script's catch block ran.
+		// Return the result so the UI shows the error detail, alongside err.
+		err := fmt.Errorf("engine %q exited with code %d: %s", module, exitCode, result.Error)
+		emit(EventError, err.Error(), 0)
+		return result, err
+	}
 
 	emit(EventFinished, fmt.Sprintf("%s finished: %d finding(s), worst %s",
 		module, len(result.Findings), result.WorstSeverity()), 100)
@@ -342,8 +377,29 @@ func (r *Runner) RunAll(ctx context.Context, modules []string, opts RunOptions, 
 	return results
 }
 
-// writeTranscript persists a module's console output next to its result. The
-// audit trail matters as much as the findings in a regulated environment.
+// createTranscriptFile opens a fresh log file for a module run so lines can
+// be written incrementally as they arrive.  Writing line-by-line (rather than
+// buffering until process exit) means the log survives if the application is
+// killed while an engine is still running — e.g. a hung DISM call.
+//
+// The caller is responsible for closing the returned *os.File.  An empty path
+// is returned (and a nil file) when the file cannot be created; callers must
+// tolerate nil without panicking.
+func (r *Runner) createTranscriptFile(module string) (*os.File, string) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+
+	name := fmt.Sprintf("%s-%s.log", module, time.Now().Format("20060102-150405"))
+	path := filepath.Join(r.WorkDir, name)
+	f, err := os.OpenFile(path, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o644)
+	if err != nil {
+		return nil, ""
+	}
+	return f, path
+}
+
+// writeTranscript is kept as a fallback for callers that still have a content
+// string and no pre-opened file (e.g. error paths that bypass createTranscriptFile).
 func (r *Runner) writeTranscript(module, content string) string {
 	if content == "" {
 		return ""

@@ -1,3 +1,10 @@
+// Drishti Windows Repair Toolkit
+// Copyright (c) Lexington PC Clinic. All rights reserved.
+// Owner:   Lexington PC Clinic - https://www.lexingtonpcclinic.com
+// Product: Drishti NOC - https://www.drishtinoc.com
+// Proprietary and confidential. Unauthorised copying, distribution or
+// rebranding is prohibited. This notice is part of the Software; do not remove.
+
 // Command toolkit is the Drishti Windows repair toolkit.
 //
 // Run with no arguments it opens the graphical interface. Run with a
@@ -24,8 +31,18 @@ import (
 // Build metadata, overridden at link time. See build/build.ps1.
 var (
 	appName    = "Drishti Toolkit"
-	appVersion = "dev"
+	appVersion = "3.0.0"
 	appCommit  = ""
+
+	// buildEdition controls which product variant this binary represents.
+	// "full"  — the production release (default; no trial restrictions).
+	// "trial" — the 14-day time-limited build distributed via the website.
+	//
+	// Set at link time with:
+	//   -ldflags "-X main.buildEdition=trial"
+	// The build script in build/Build-All.ps1 passes this automatically when
+	// the -Trial switch is given.
+	buildEdition = "full"
 )
 
 //go:embed all:frontend/dist
@@ -72,6 +89,12 @@ func main() {
 		AssetServer: &assetserver.Options{
 			Assets: assets,
 		},
+		// #111214 is the Drishti logo's own backdrop and the stylesheet's --bg.
+		// Setting it here as well matters for the moment before the webview has
+		// painted: the default is white, so a dark-themed app opened with a
+		// white flash on every launch, which reads as a fault on a machine the
+		// technician is already suspicious of.
+		BackgroundColour: &options.RGBA{R: 0x11, G: 0x12, B: 0x14, A: 1},
 		OnStartup:  app.startup,
 		OnShutdown: app.shutdown,
 		Bind: []any{

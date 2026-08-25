@@ -1,3 +1,10 @@
+// Drishti Windows Repair Toolkit
+// Copyright (c) Lexington PC Clinic. All rights reserved.
+// Owner:   Lexington PC Clinic - https://www.lexingtonpcclinic.com
+// Product: Drishti NOC - https://www.drishtinoc.com
+// Proprietary and confidential. Unauthorised copying, distribution or
+// rebranding is prohibited. This notice is part of the Software; do not remove.
+
 // Package sysinfo answers questions about the machine the toolkit is running
 // on: are we elevated, where should data live, what host is this.
 package sysinfo
@@ -11,6 +18,7 @@ import (
 	"strings"
 	"time"
 
+	"drishti/toolkit/internal/procattr"
 	"drishti/toolkit/internal/schema"
 )
 
@@ -74,7 +82,14 @@ func RelaunchElevated(args []string) error {
 	//
 	// This waits only for the short-lived PowerShell process, not for the
 	// elevated application it spawns.
-	if err := exec.Command("powershell.exe", psArgs...).Run(); err != nil {
+	//
+	// -WindowStyle Hidden governs the window PowerShell itself would show; it
+	// does not stop a console being allocated, which flashes a black box on the
+	// way to the UAC prompt. CREATE_NO_WINDOW does. The UAC dialog is drawn by
+	// the consent UI on its own desktop and is unaffected.
+	relaunch := exec.Command("powershell.exe", psArgs...)
+	procattr.Hide(relaunch)
+	if err := relaunch.Run(); err != nil {
 		return fmt.Errorf("elevation request was refused or failed: %w", err)
 	}
 	return nil
@@ -120,6 +135,25 @@ func EnginesDir() string {
 		}
 	}
 	return "engines"
+}
+
+// ToolsDir locates the standalone tools folder relative to the executable,
+// mirroring EnginesDir. Used by the in-app deep uninstaller to find
+// Deep-Uninstall.ps1.
+func ToolsDir() string {
+	if exe, err := os.Executable(); err == nil {
+		candidate := filepath.Join(filepath.Dir(exe), "tools")
+		if _, err := os.Stat(candidate); err == nil {
+			return candidate
+		}
+	}
+	if wd, err := os.Getwd(); err == nil {
+		candidate := filepath.Join(wd, "tools")
+		if _, err := os.Stat(candidate); err == nil {
+			return candidate
+		}
+	}
+	return "tools"
 }
 
 func isWritable(dir string) bool {

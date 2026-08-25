@@ -1,3 +1,10 @@
+# Drishti Windows Repair Toolkit
+# Copyright (c) Lexington PC Clinic. All rights reserved.
+# Owner:   Lexington PC Clinic - https://www.lexingtonpcclinic.com
+# Product: Drishti NOC - https://www.drishtinoc.com
+# Proprietary and confidential. Unauthorised copying, distribution or
+# rebranding is prohibited. This notice is part of the Software; do not remove.
+
 <#
     _Common.ps1 - shared helpers every engine dot-sources.
 
@@ -165,7 +172,11 @@ function Add-Finding {
     )
     $finding = New-Finding @PSBoundParameters
     [void]$script:Findings.Add($finding)
-    return $finding
+    # Do NOT return $finding here. Returning a value from Add-Finding sends a
+    # PSCustomObject into the engine's stdout pipeline, which the Go runner
+    # logs as a multi-line formatted object block rather than a @PROGRESS/@STATUS
+    # line. The finding is already stored in $script:Findings; callers that need
+    # the object should use New-Finding directly.
 }
 
 function Set-Inventory {
@@ -372,25 +383,119 @@ function Assert-ActionAllowed {
 function Invoke-Native {
     <#
         Runs a console command and captures output and exit code together.
-        Native tools here (bcdedit, winmgmt, reagentc) report failure through
-        the exit code and write useful detail to stdout, so both are needed.
+        Native tools here (bcdedit, winmgmt, reagentc, dism.exe) report failure
+        through the exit code and write useful detail to stdout, so both are needed.
+
+        TimeoutSeconds  If > 0, the process is killed after that many seconds and a
+                        synthetic timed-out result is returned, so the caller can
+                        degrade gracefully rather than blocking forever.  Default 0
+                        means no limit — the original behaviour — with no overhead.
     #>
     param(
         [Parameter(Mandatory = $true)][string]$FilePath,
-        [string[]]$Arguments = @()
+        [string[]]$Arguments  = @(),
+        [int]$TimeoutSeconds  = 0
     )
+
+    # ── Fast path: no timeout requested (original behaviour, zero overhead) ──
+    if ($TimeoutSeconds -le 0) {
+        try {
+            $output = & $FilePath @Arguments 2>&1
+            return [pscustomobject]@{
+                ExitCode = $LASTEXITCODE
+                Output   = ($output | Out-String).Trim()
+                Success  = ($LASTEXITCODE -eq 0)
+                TimedOut = $false
+            }
+        } catch {
+            return [pscustomobject]@{
+                ExitCode = -1
+                Output   = $_.Exception.Message
+                Success  = $false
+                TimedOut = $false
+            }
+        }
+    }
+
+    # ── Timeout path ──────────────────────────────────────────────────────────
+    # Both streams are read asynchronously via DataReceived event handlers to
+    # avoid the classic stdout-buffer deadlock (child fills its buffer while the
+    # parent is blocked on WaitForExit).  WaitForExit(ms) lets us kill the exact
+    # process (dism.exe, sfc.exe, etc.) when it exceeds the time budget.
     try {
-        $output = & $FilePath @Arguments 2>&1
+        $psi                        = New-Object System.Diagnostics.ProcessStartInfo
+        $psi.FileName               = $FilePath
+        $psi.UseShellExecute        = $false
+        $psi.RedirectStandardOutput = $true
+        $psi.RedirectStandardError  = $true
+        $psi.CreateNoWindow         = $true
+        if ($Arguments.Count -gt 0) {
+            $psi.Arguments = ($Arguments | ForEach-Object {
+                if ($_ -match '[\s"]') { '"{0}"' -f ($_ -replace '"', '""') } else { $_ }
+            }) -join ' '
+        }
+
+        # Separate StringBuilders keep stdout/stderr ordered relative to
+        # themselves; merged at the end.  A shared lock makes the appends safe
+        # across the two .NET thread-pool event threads.
+        $stdoutSb   = New-Object System.Text.StringBuilder
+        $stderrSb   = New-Object System.Text.StringBuilder
+        $outputLock = New-Object System.Object
+
+        $proc = New-Object System.Diagnostics.Process
+        $proc.StartInfo = $psi
+        $proc.add_OutputDataReceived({
+            param($s, $e)
+            if ($null -ne $e.Data) {
+                [System.Threading.Monitor]::Enter($outputLock)
+                try   { [void]$stdoutSb.AppendLine($e.Data) }
+                finally { [System.Threading.Monitor]::Exit($outputLock) }
+            }
+        })
+        $proc.add_ErrorDataReceived({
+            param($s, $e)
+            if ($null -ne $e.Data) {
+                [System.Threading.Monitor]::Enter($outputLock)
+                try   { [void]$stderrSb.AppendLine($e.Data) }
+                finally { [System.Threading.Monitor]::Exit($outputLock) }
+            }
+        })
+
+        [void]$proc.Start()
+        $proc.BeginOutputReadLine()
+        $proc.BeginErrorReadLine()
+
+        $timedOut = $false
+        if ($proc.WaitForExit($TimeoutSeconds * 1000)) {
+            # Exited in time. The no-arg WaitForExit() flushes the async read
+            # buffers — without this call, lines written near process exit can
+            # be dropped on Windows PowerShell 5.1.
+            $proc.WaitForExit()
+        } else {
+            $timedOut = $true
+            try { $proc.Kill() } catch {}
+            # Brief wait so async readers can drain what was already buffered.
+            $proc.WaitForExit(3000) | Out-Null
+        }
+
+        $exitCode = if ($timedOut) { -1 } else { $proc.ExitCode }
+        $combined = ($stdoutSb.ToString() + $stderrSb.ToString()).Trim()
+        try { $proc.Dispose() } catch {}
+
         return [pscustomobject]@{
-            ExitCode = $LASTEXITCODE
-            Output   = ($output | Out-String).Trim()
-            Success  = ($LASTEXITCODE -eq 0)
+            ExitCode = $exitCode
+            Output   = if ($timedOut -and -not $combined) {
+                           "Process killed: exceeded ${TimeoutSeconds}s time limit."
+                       } else { $combined }
+            Success  = ($exitCode -eq 0)
+            TimedOut = $timedOut
         }
     } catch {
         return [pscustomobject]@{
             ExitCode = -1
             Output   = $_.Exception.Message
             Success  = $false
+            TimedOut = $false
         }
     }
 }
@@ -461,35 +566,77 @@ function Complete-Module {
         [switch]$Failed
     )
 
-    $status = 'completed'
-    if ($Failed)              { $status = 'failed' }
-    elseif ($script:Degraded) { $status = 'partial' }
+    # Override any inherited $ErrorActionPreference from the calling engine.
+    # Engines legitimately use SilentlyContinue so that individual collection
+    # steps can fail without aborting the whole script, but Complete-Module
+    # MUST write the result file — a silent failure here means the Go core
+    # never sees a result and reports "engine wrote no result file", which
+    # tells the technician nothing about what actually went wrong. Stop makes
+    # any exception in this function land in the catch below, where it is
+    # reported on stdout and re-thrown for the engine's own catch block.
+    $ErrorActionPreference = 'Stop'
 
-    $result = [ordered]@{
-        schema        = $script:SchemaVersion
-        module        = $script:ModuleName
-        moduleVersion = $script:ModuleVersion
-        status        = $status
-        error         = $ErrorMessage
-        startedAt     = $script:StartedAt.ToString('o')
-        completedAt   = (Get-Date).ToUniversalTime().ToString('o')
-        findings      = @($script:Findings)
-        inventory     = $script:Inventory
+    try {
+        $status = 'completed'
+        if ($Failed)              { $status = 'failed' }
+        elseif ($script:Degraded) { $status = 'partial' }
+
+        # Every value is computed before the hashtable literal. Windows
+        # PowerShell 5.1 does not accept statements (if/else and similar) as
+        # inline hashtable values; plain variable references always work.
+        $errStr = ''
+        if ($ErrorMessage) { $errStr = $ErrorMessage }
+
+        $startStr = $script:StartedAt.ToString('o')
+        $endStr   = (Get-Date).ToUniversalTime().ToString('o')
+
+        # Do NOT write @($script:Findings) here. On some Windows PowerShell 5.1
+        # builds (seen on 5.1.28000.x) the array subexpression operator applied
+        # to a System.Collections.Generic.List[object] throws
+        # System.ArgumentException, "Argument types do not match", whether the
+        # list is empty or populated. That single expression was the cause of
+        # every module reporting "engine exited cleanly but wrote no result
+        # file": it threw before the file was written, and the engine's own
+        # catch block then called Complete-Module -Failed, which threw again on
+        # the same line. List.ToArray() is unaffected.
+        $findArr = New-Object 'System.Object[]' 0
+        if ($null -ne $script:Findings -and $script:Findings.Count -gt 0) {
+            $findArr = $script:Findings.ToArray()
+        }
+
+        $result = @{
+            schema        = $script:SchemaVersion
+            module        = $script:ModuleName
+            moduleVersion = $script:ModuleVersion
+            status        = $status
+            error         = $errStr
+            startedAt     = $startStr
+            completedAt   = $endStr
+            findings      = $findArr
+            inventory     = $script:Inventory
+        }
+
+        # Depth 12 covers nested inventory blocks; the default of 2 silently
+        # truncates them into the string "System.Object[]".
+        $json = $result | ConvertTo-Json -Depth 12 -Compress
+
+        $directory = Split-Path -Parent $ResultPath
+        if ($directory -and -not (Test-Path -LiteralPath $directory)) {
+            New-Item -ItemType Directory -Path $directory -Force | Out-Null
+        }
+
+        # UTF8 without BOM. The Go core tolerates a BOM but there is no reason
+        # to emit one, and other consumers are less forgiving.
+        $encoding = New-Object System.Text.UTF8Encoding($false)
+        [System.IO.File]::WriteAllText($ResultPath, $json, $encoding)
+
+    } catch {
+        # Emit to stdout so the failure appears in the module transcript rather
+        # than vanishing, then re-throw so the engine's catch block can exit
+        # non-zero.
+        Write-Output ("COMPLETE-MODULE ERROR: {0}" -f $_.Exception.Message)
+        throw
     }
-
-    # Depth 12 covers nested inventory blocks; the default of 2 silently
-    # truncates them into the string "System.Object[]".
-    $json = $result | ConvertTo-Json -Depth 12 -Compress
-
-    $directory = Split-Path -Parent $ResultPath
-    if ($directory -and -not (Test-Path -LiteralPath $directory)) {
-        New-Item -ItemType Directory -Path $directory -Force | Out-Null
-    }
-
-    # UTF8 without BOM. The Go core tolerates a BOM but there is no reason to
-    # emit one, and other consumers are less forgiving.
-    $encoding = New-Object System.Text.UTF8Encoding($false)
-    [System.IO.File]::WriteAllText($ResultPath, $json, $encoding)
 
     Write-Progress-Line -Percent 100 -Message 'Complete'
 }

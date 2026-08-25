@@ -1,3 +1,12 @@
+/*
+ * Drishti Windows Repair Toolkit
+ * Copyright (c) Lexington PC Clinic. All rights reserved.
+ * Owner:   Lexington PC Clinic - https://www.lexingtonpcclinic.com
+ * Product: Drishti NOC - https://www.drishtinoc.com
+ * Proprietary and confidential. Unauthorised copying, distribution or
+ * rebranding is prohibited. This notice is part of the Software; do not remove.
+ */
+
 import { useMemo, useState } from "react";
 import type { AppEntry, OptimizeJob } from "../types";
 
@@ -12,6 +21,7 @@ interface Props {
   elevated: boolean;
   onInstall: (ids: string[]) => void;
   onUninstall: (ids: string[]) => void;
+  onUpgrade: (ids: string[]) => void;
   onUpgradeAll: () => void;
   events: OptimizeJob[];
 }
@@ -31,6 +41,7 @@ export function AppsTab({
   elevated,
   onInstall,
   onUninstall,
+  onUpgrade,
   onUpgradeAll,
   events,
 }: Props) {
@@ -68,6 +79,14 @@ export function AppsTab({
 
   const managerReady = managerAvailable[manager];
 
+  // Split the selection so the buttons can say what they will actually do.
+  // "Install / Upgrade (3)" is honest; the technician can see at a glance that
+  // two of those are upgrades and one is a fresh install, rather than clicking
+  // and guessing from the log.
+  const selectedIds = [...selected];
+  const selectedInstalled = selectedIds.filter((id) => installed[id]);
+  const selectedMissing = selectedIds.filter((id) => !installed[id]);
+
   return (
     <div className="optimize-layout">
       <div className="cat-bar">
@@ -94,14 +113,31 @@ export function AppsTab({
           <button
             className="btn primary block"
             disabled={busy || !elevated || selected.size === 0 || !managerReady}
-            onClick={() => onInstall([...selected])}
+            onClick={() => onInstall(selectedIds)}
+            title={
+              selectedIds.length === 0
+                ? undefined
+                : `${selectedMissing.length} to install, ${selectedInstalled.length} to upgrade`
+            }
           >
             Install / Upgrade ({selected.size})
+          </button>
+          {selectedInstalled.length > 0 && (
+            <div className="hint" style={{ fontSize: 11, color: "var(--faint)", margin: "-4px 0 6px" }}>
+              {selectedMissing.length} to install, {selectedInstalled.length} to upgrade
+            </div>
+          )}
+          <button
+            className="btn block"
+            disabled={busy || !elevated || selectedInstalled.length === 0 || !managerReady}
+            onClick={() => onUpgrade(selectedInstalled)}
+          >
+            Upgrade Selected ({selectedInstalled.length})
           </button>
           <button
             className="btn danger block"
             disabled={busy || !elevated || selected.size === 0 || !managerReady}
-            onClick={() => onUninstall([...selected])}
+            onClick={() => onUninstall(selectedIds)}
           >
             Uninstall Applications
           </button>
